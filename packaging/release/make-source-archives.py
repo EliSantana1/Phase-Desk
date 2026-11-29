@@ -49,8 +49,15 @@ def qt_version():
     return found.pop()
 
 # The client's Windows DLLs (client/libs/windows) are Moonlight's, built by moonlight-deps
-# release v19 (see client/libs/README.md).
+# release v19 (see client/libs/README.md). Of those, FFmpeg and libplacebo are LGPL; the others
+# (SDL, OpenSSL, Opus, dav1d, Detours, discord-rpc) are under permissive licenses and their
+# source (about 800 MB unpacked, most of it OpenSSL's) is not part of the archive.
 CLIENT_WINDOWS = ("client-windows-libraries", "https://github.com/cgutman/moonlight-deps", "refs/tags/v19")
+ONLY_SUBMODULES = {
+    "client-windows-libraries": (["FFmpeg", "libplacebo", "Vulkan-Headers"],
+        "only the LGPL libraries (FFmpeg, libplacebo) and the Vulkan headers libplacebo is built "
+        "with; the other submodules are under permissive licenses (CREDITS.md)"),
+}
 # The usbip-win2 installer in host/third-party/windows-prebuilt/usbip (USBip-0.9.8.1-x64.exe).
 USBIP = ("usbip-win2", "https://github.com/vadimgrn/usbip-win2", "refs/tags/v.0.9.8.1")
 
@@ -68,13 +75,21 @@ def run(*args, cwd=None):
 def output(*args, cwd=None):
     return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
-def checkout(dest, url, ref, notes):
-    """A shallow checkout of one commit or tag, with all its submodules at their pinned commits."""
+def checkout(dest, url, ref, notes, only=None):
+    """A shallow checkout of one commit or tag, with its submodules at their pinned commits
+    (all of them, or only the top-level ones named in `only`)."""
     dest.mkdir(parents=True)
     run("git", "init", "-q", ".", cwd=dest)
     run("git", "fetch", "-q", "--depth", "1", url, ref, cwd=dest)
     run("git", "checkout", "-q", "FETCH_HEAD", cwd=dest)
     run("git", "submodule", "init", "-q", cwd=dest)
+    if only:
+        paths = output("git", "config", "-f", ".gitmodules", "--get-regexp", r"\.path$", cwd=dest).splitlines()
+        for line in paths:
+            key, path = line.split(" ", 1)
+            if path not in only[0]:
+                run("git", "config", f"{key.removesuffix('.path')}.update", "none", cwd=dest)
+        notes.append(f"  {only[1]}")
     partial = [path for path in PARTIAL if output("git", "ls-tree", "HEAD", path, cwd=dest)]
     for path in partial:
         run("git", "config", f"submodule.{path}.update", "none", cwd=dest)
@@ -117,7 +132,7 @@ def main():
 
     for name, url, ref in host_ffmpeg() + [CLIENT_WINDOWS, USBIP]:
         notes = []
-        commit = checkout(work / name, url, ref, notes)
+        commit = checkout(work / name, url, ref, notes, ONLY_SUBMODULES.get(name))
         target = archive(out, name, work / name)
         listing.append(f"{target.name}: {url} {describe(ref)} ({commit}), with its submodules")
         listing += notes
