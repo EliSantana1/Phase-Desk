@@ -1,0 +1,11 @@
+[Paths]
+Prefix=@PD_WIN_WORK@/qt/6.12.0/msvc2022_64
+HostPrefix=@PD_WIN_WORK@/qt/6.12.0/gcc_64
+HostBinaries=bin
+HostLibraries=lib
+HostLibraryExecutables=libexec
+HostData=@PD_WIN_WORK@/qt/6.12.0/msvc2022_64
+Sysroot=
+SysrootifyPrefix=false
+TargetSpec=@PD_WIN_WORK@/mkspecs/win32-clang-msvcabi-x64
+HostSpec=linux-g++

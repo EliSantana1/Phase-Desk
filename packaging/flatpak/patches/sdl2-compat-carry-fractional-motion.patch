@@ -1,0 +1,78 @@
+From e6e64c7af4f66e158ef6fc4616706ccb4b9a2db7 Mon Sep 17 00:00:00 2001
+From: Phase Desk developers <noreply@phasedesk.invalid>
+Date: Wed, 18 Nov 2026 04:27:12 -0500
+Subject: [PATCH] Carry fractional relative motion between SDL 2 events
+
+---
+ src/sdl2_compat.c | 34 +++++++++++++++++++++++++++++++++-
+ 1 file changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/src/sdl2_compat.c b/src/sdl2_compat.c
+index a19fe0d..68ec9d1 100644
+--- a/src/sdl2_compat.c
++++ b/src/sdl2_compat.c
+@@ -2399,7 +2399,8 @@ static SDL2_Event *Event3to2(const SDL_Event *event3, SDL2_Event *event2)
+         residual_motion_x = 0.0f;
+         residual_motion_y = 0.0f;
+         break;
+-    case SDL_EVENT_MOUSE_MOTION:
++    case SDL_EVENT_MOUSE_MOTION: {
++        bool accumulated = false;
+         renderer = SDL3_GetRenderer(SDL3_GetWindowFromID(event3->motion.windowID));
+         if (renderer) {
+             if (ShouldTransformMouseCoordinates(renderer)) {
+@@ -2409,6 +2410,7 @@ static SDL2_Event *Event3to2(const SDL_Event *event3, SDL2_Event *event2)
+                     /* Accumulate scaled relative motion */
+                     residual_motion_x = SDL3_modff(residual_motion_x + cvtevent3.motion.xrel, &cvtevent3.motion.xrel);
+                     residual_motion_y = SDL3_modff(residual_motion_y + cvtevent3.motion.yrel, &cvtevent3.motion.yrel);
++                    accumulated = true;
+                 } else {
+                     /* Undo the relative scaling that SDL_ConvertEventToRenderCoordinates() performed */
+                     cvtevent3.motion.xrel = event3->motion.xrel;
+@@ -2417,6 +2419,35 @@ static SDL2_Event *Event3to2(const SDL_Event *event3, SDL2_Event *event2)
+                 event3 = &cvtevent3;
+             }
+         }
++        if (!accumulated) {
++            /* SDL 3 reports fractional relative motion (touchpads, high resolution and accelerated
++               pointers). SDL 2's is integral: carry the fraction to the next event rather than
++               rounding each event on its own, which loses slow motion (0.4 + 0.4 + 0.4 -> 0)
++               and exaggerates other motion (0.6 + 0.6 -> 2). */
++            /* The same SDL 3 event can be converted more than once (event filters and watchers,
++               peeking): its share of the fraction is taken once and the result reused. */
++            static Uint64 carried_timestamp = 0;
++            static SDL_MouseID carried_which = 0;
++            static float carried_in_x = 0.0f, carried_in_y = 0.0f, carried_out_x = 0.0f, carried_out_y = 0.0f;
++            if (event3 != &cvtevent3) {
++                SDL3_memcpy(&cvtevent3, event3, sizeof (SDL_Event));
++                event3 = &cvtevent3;
++            }
++            if (cvtevent3.motion.timestamp == carried_timestamp && cvtevent3.motion.which == carried_which &&
++                cvtevent3.motion.xrel == carried_in_x && cvtevent3.motion.yrel == carried_in_y) {
++                cvtevent3.motion.xrel = carried_out_x;
++                cvtevent3.motion.yrel = carried_out_y;
++            } else {
++                carried_timestamp = cvtevent3.motion.timestamp;
++                carried_which = cvtevent3.motion.which;
++                carried_in_x = cvtevent3.motion.xrel;
++                carried_in_y = cvtevent3.motion.yrel;
++                residual_motion_x = SDL3_modff(residual_motion_x + cvtevent3.motion.xrel, &cvtevent3.motion.xrel);
++                residual_motion_y = SDL3_modff(residual_motion_y + cvtevent3.motion.yrel, &cvtevent3.motion.yrel);
++                carried_out_x = cvtevent3.motion.xrel;
++                carried_out_y = cvtevent3.motion.yrel;
++            }
++        }
+         if (UseSDL2PrereleaseEvents) {
+             SDL2PRERELEASE_MouseMotionEvent *motion = (SDL2PRERELEASE_MouseMotionEvent *)&event2->motion;
+             motion->state = (Uint8)event3->motion.state;
+@@ -2433,6 +2464,7 @@ static SDL2_Event *Event3to2(const SDL_Event *event3, SDL2_Event *event2)
+             motion->yrel = (Sint32)SDL3_lroundf(event3->motion.yrel);
+         }
+         break;
++    }
+     case SDL_EVENT_MOUSE_BUTTON_DOWN:
+     case SDL_EVENT_MOUSE_BUTTON_UP:
+         renderer = SDL3_GetRenderer(SDL3_GetWindowFromID(event3->button.windowID));
+-- 
+2.56.1
+

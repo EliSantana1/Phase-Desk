@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>local.phasedesk.PhaseDesk</id>
+  <name>Phase Desk</name>
+  <summary>Remote desktop client for Sunshine-compatible hosts</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>Phase Desk connects to computers running a Sunshine-compatible host application. It is based on StreamLight and Moonlight.</p>
+  </description>
+  <launchable type="desktop-id">local.phasedesk.PhaseDesk.desktop</launchable>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-11-07"/>
+  </releases>
+</component>

@@ -1,0 +1,2 @@
+u vibepollo - "Phase Desk Host machine host" /var/lib/vibepollo /usr/bin/nologin
+g vibepollo-uinput - -

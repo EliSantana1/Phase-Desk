@@ -1,0 +1,28 @@
+From: Phase Desk developers <noreply@phasedesk.invalid>
+Subject: [PATCH] Include the headers that are used
+
+retry_scheduler.h uses std::vector and std::add_const_t, and settings_utils.cpp
+uses std::inserter, without including their headers. libstdc++ includes them
+indirectly; libc++ (LLVM MinGW, used for ARM64 Windows) does not.
+---
+--- a/src/common/include/display_device/retry_scheduler.h
++++ b/src/common/include/display_device/retry_scheduler.h
+@@ -10,6 +10,8 @@
+ #include <functional>
+ #include <memory>
+ #include <thread>
++#include <type_traits>
++#include <vector>
+ 
+ // local includes
+ #include "logging.h"
+--- a/src/windows/settings_utils.cpp
++++ b/src/windows/settings_utils.cpp
+@@ -8,6 +8,7 @@
+ // system includes
+ #include <algorithm>
+ #include <cmath>
++#include <iterator>
+ #include <thread>
+ 
+ // local includes

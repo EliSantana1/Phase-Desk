@@ -1,0 +1,15 @@
+[options]
+RootDir = @PD_WIN_WORK@/sysroot/arm64
+DBPath = @PD_WIN_WORK@/sysroot/arm64/var/lib/pacman/
+CacheDir = @PD_WIN_WORK@/sysroot/arm64/var/cache/pacman/
+LogFile = @PD_WIN_WORK@/sysroot/arm64/pacman.log
+GPGDir = @PD_WIN_WORK@/gnupg/
+HookDir = @PD_WIN_WORK@/sysroot/arm64/hooks/
+Architecture = any
+SigLevel = Required DatabaseOptional
+LocalFileSigLevel = Optional
+DisableSandbox
+ParallelDownloads = 16
+
+[clangarm64]
+Server = https://mirror.msys2.org/mingw/clangarm64/

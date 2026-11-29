@@ -1,0 +1,9 @@
+# ensure Linux specific files are checked out with LF line endings
+Dockerfile text eol=lf
+*.dockerfile text eol=lf
+*flatpak-lint-*.json text eol=lf
+*.sh text eol=lf
+
+# Windows checks this driver setup file against the driver's signed catalog, which lists
+# the copy with Windows line endings. It must be checked out that way on every system.
+src_assets/windows/drivers/sunshine/SunshineVirtualDisplayDriver.inf text eol=crlf

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Phase Desk Host (Terminal)
+Exec=vibepollo
+Terminal=true
+Type=Application
+NoDisplay=true

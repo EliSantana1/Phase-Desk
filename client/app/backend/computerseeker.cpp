@@ -1,0 +1,117 @@
+#include "computerseeker.h"
+#include "computermanager.h"
+#include <QTimer>
+
+// How long a known computer is looked for at its known addresses only.
+static const int k_WidenAfterMs = 15000;   // long enough for a woken host to come up
+
+ComputerSeeker::ComputerSeeker(ComputerManager *manager, QString computerName, QObject *parent)
+    : QObject(parent), m_ComputerManager(manager), m_ComputerName(computerName),
+      m_TimeoutTimer(new QTimer(this))
+{
+    // If we know this computer, send a WOL packet to wake it up in case it is asleep.
+    NvComputer* matchingComputer = findMatchingComputer();
+    if (matchingComputer) {
+        // A command-line launch is a wake too: drop the hold, or polling would never see the
+        // host come back (NvComputer::heldAsleep).
+        QString uuid;
+        {
+            QReadLocker lock(&matchingComputer->lock);
+            uuid = matchingComputer->uuid;
+        }
+        m_ComputerManager->setHeldAsleep(uuid, false);
+        matchingComputer->wake();
+    }
+
+    m_TimeoutTimer->setSingleShot(true);
+    connect(m_TimeoutTimer, &QTimer::timeout,
+            this, &ComputerSeeker::onTimeout);
+    connect(m_ComputerManager, &ComputerManager::computerStateChanged,
+            this, &ComputerSeeker::onComputerUpdated);
+}
+
+void ComputerSeeker::start(int timeout)
+{
+    m_TimeoutTimer->start(timeout);
+
+    // If we don't know this computer by name, address, or UUID, try adding it
+    // manually and see if we can find it by address, hostname, or mDNS.
+    //
+    // NB: We don't do this unconditionally because it will wipe out the user's
+    // manual address if they pass another reachable hostname/address.
+    NvComputer* known = findMatchingComputer();
+    if (!known) {
+        m_ComputerManager->addNewHostManually(m_ComputerName);
+        m_ComputerManager->startPolling();
+        return;
+    }
+
+    // A known computer: only it is asked, at the addresses this client has for it. Other
+    // computers are left alone, and the network is searched only if it isn't found there
+    // within a few seconds (its address changed).
+    QString uuid;
+    {
+        QReadLocker lock(&known->lock);
+        uuid = known->uuid;
+    }
+    m_ComputerManager->startPollingOnly(uuid);
+    QTimer::singleShot(k_WidenAfterMs, this, [this]() {
+        if (!m_TimeoutTimer->isActive()) return;    // found, or given up
+        qInfo() << "Not at its known addresses yet: searching the network for" << m_ComputerName;
+        m_ComputerManager->widenPolling();
+    });
+}
+
+void ComputerSeeker::onComputerUpdated(NvComputer *computer)
+{
+    if (!m_TimeoutTimer->isActive()) {
+        return;
+    }
+    if (matchComputer(computer) && isOnline(computer)) {
+        m_ComputerManager->stopPollingAsync();
+        m_TimeoutTimer->stop();
+        emit computerFound(computer);
+    }
+}
+
+bool ComputerSeeker::matchComputer(NvComputer *computer) const
+{
+    QString value = m_ComputerName.toLower();
+
+    if (computer->name.toLower() == value || computer->uuid.toLower() == value) {
+        return true;
+    }
+
+    const auto uniqueAddresses = computer->uniqueAddresses();
+    for (const NvAddress& addr : uniqueAddresses) {
+        if (addr.address().toLower() == value || addr.toString().toLower() == value) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+NvComputer* ComputerSeeker::findMatchingComputer() const
+{
+    const auto computers = m_ComputerManager->getComputers();
+    for (NvComputer* computer : computers) {
+        if (this->matchComputer(computer)) {
+            return computer;
+        }
+    }
+
+    return nullptr;
+}
+
+bool ComputerSeeker::isOnline(NvComputer *computer) const
+{
+    return computer->state == NvComputer::CS_ONLINE;
+}
+
+void ComputerSeeker::onTimeout()
+{
+    m_TimeoutTimer->stop();
+    m_ComputerManager->stopPollingAsync();
+    emit errorTimeout();
+}

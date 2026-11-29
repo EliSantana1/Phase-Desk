@@ -1,0 +1,22 @@
+{
+  "id": "/v2/",
+  "name": "Phase Desk Host",
+  "short_name": "Phase Desk Host",
+  "description": "Phase Desk Host web interface",
+  "start_url": "/v2/",
+  "scope": "/v2/",
+  "display": "standalone",
+  "display_override": [
+    "standalone"
+  ],
+  "background_color": "#161615",
+  "theme_color": "#161615",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/v2/images/phase-desk-host.ico",
+      "sizes": "any",
+      "type": "image/x-icon"
+    }
+  ]
+}

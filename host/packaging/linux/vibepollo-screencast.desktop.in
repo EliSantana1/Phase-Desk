@@ -1,0 +1,7 @@
+[Desktop Entry]
+Exec=@VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR@/vibepollo-screencast
+X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1
+Type=Application
+Name=Phase Desk Host screen cast
+Comment=Lets Phase Desk Host stream the desktop as KWin draws it, independent of the screen's brightness
+NoDisplay=true

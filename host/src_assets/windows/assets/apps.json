@@ -1,0 +1,10 @@
+{
+  "env": {},
+  "apps": [
+    {
+      "name": "Desktop",
+      "image-path": "desktop.png",
+      "allow-client-commands": false
+    }
+  ]
+}

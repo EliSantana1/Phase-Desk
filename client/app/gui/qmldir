@@ -1,0 +1,38 @@
+# Phase Desk: the types of the gui folder. PdC (theme colors and fonts) is a singleton;
+# declaring it here lets the ahead-of-time QML compiler (Windows, macOS) know that too.
+# Every QML type in this folder must be listed: with a qmldir, only listed types exist.
+AddHostDialog 1.0 AddHostDialog.qml
+CaptionButtons 1.0 CaptionButtons.qml
+CliPair 1.0 CliPair.qml
+CliQuitStreamSegue 1.0 CliQuitStreamSegue.qml
+CliStartStreamSegue 1.0 CliStartStreamSegue.qml
+ErrorMessageDialog 1.0 ErrorMessageDialog.qml
+GamepadCaptureDialog 1.0 GamepadCaptureDialog.qml
+NavigableDialog 1.0 NavigableDialog.qml
+NavigableMessageDialog 1.0 NavigableMessageDialog.qml
+PadGlyph 1.0 PadGlyph.qml
+PairDialog 1.0 PairDialog.qml
+PdAccentPicker 1.0 PdAccentPicker.qml
+PdButton 1.0 PdButton.qml
+singleton PdC 1.0 PdC.qml
+PdDialog 1.0 PdDialog.qml
+PdDrop 1.0 PdDrop.qml
+PdField 1.0 PdField.qml
+PdHeader 1.0 PdHeader.qml
+PdScrollBar 1.0 PdScrollBar.qml
+PdText 1.0 PdText.qml
+PhaseComputers 1.0 PhaseComputers.qml
+PhaseHome 1.0 PhaseHome.qml
+PhaseHostApps 1.0 PhaseHostApps.qml
+PhaseProfilesDialog 1.0 PhaseProfilesDialog.qml
+PhasePyroWaveTestDialog 1.0 PhasePyroWaveTestDialog.qml
+PhaseSettings 1.0 PhaseSettings.qml
+PhaseShell 1.0 PhaseShell.qml
+PopEnter 1.0 PopEnter.qml
+PopExit 1.0 PopExit.qml
+QuitSegue 1.0 QuitSegue.qml
+ShortcutCaptureDialog 1.0 ShortcutCaptureDialog.qml
+Spinner 1.0 Spinner.qml
+StreamSegue 1.0 StreamSegue.qml
+WakeDialog 1.0 WakeDialog.qml
+WakeMacDialog 1.0 WakeMacDialog.qml

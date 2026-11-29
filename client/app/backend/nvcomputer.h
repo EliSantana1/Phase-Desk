@@ -1,0 +1,240 @@
+#pragma once
+
+#include "nvhttp.h"
+#include "nvaddress.h"
+
+#include <QThread>
+#include <QReadWriteLock>
+#include <QSettings>
+#include <QRunnable>
+
+class CopySafeReadWriteLock : public QReadWriteLock
+{
+public:
+    CopySafeReadWriteLock() = default;
+
+    // Don't actually copy the QReadWriteLock
+    CopySafeReadWriteLock(const CopySafeReadWriteLock&) : QReadWriteLock() {}
+    CopySafeReadWriteLock& operator=(const CopySafeReadWriteLock &) { return *this; }
+};
+
+class NvComputer
+{
+    friend class PcMonitorThread;
+    friend class ComputerManager;
+    friend class PendingQuitTask;
+
+private:
+    void sortAppList();
+
+    bool updateAppList(QVector<NvApp> newAppList);
+
+    bool pendingQuit;
+
+public:
+    NvComputer() = default;
+
+    // Caller is responsible for synchronizing read access to the other host
+    NvComputer(const NvComputer&) = default;
+
+    // Caller is responsible for synchronizing read access to the other host
+    NvComputer& operator=(const NvComputer &) = default;
+
+    explicit NvComputer(NvHTTP& http, QString serverInfo);
+
+    explicit NvComputer(QSettings& settings);
+
+    void
+    setRemoteAddress(QHostAddress);
+
+    bool
+    update(const NvComputer& that);
+
+    bool
+    wake() const;
+
+    enum ReachabilityType
+    {
+        RI_UNKNOWN,
+        RI_LAN,
+        RI_VPN,
+    };
+
+    ReachabilityType
+    getActiveAddressReachability() const;
+
+    QVector<NvAddress>
+    uniqueAddresses() const;
+
+    // Phase Desk: true when this host is the computer Phase Desk runs on (one of its
+    // addresses or network cards is this computer's). Never listed, paired or connected to.
+    // The caller holds `lock` (read is enough).
+    bool isThisComputer() const;
+
+    /**
+     * Storage key used by ComputerManager::m_KnownHosts.
+     *
+     * Always returns the real uuid for normal hosts (aliasSuffix empty).
+     * For locally-cloned hosts (e.g. Tailscale dual-tile), returns
+     * "<uuid>#<aliasSuffix>" so multiple tiles for the same physical PC
+     * (same Moonlight uuid) can coexist in the map. The uuid field itself
+     * is never modified — Moonlight protocol identity stays intact.
+     */
+    QString
+    storageKey() const;
+
+    void
+    serialize(QSettings& settings, bool serializeApps) const;
+
+    // Caller is responsible for synchronizing read access to both hosts
+    bool
+    isEqualSerialized(const NvComputer& that) const;
+
+    enum PairState
+    {
+        PS_UNKNOWN,
+        PS_PAIRED,
+        PS_NOT_PAIRED
+    };
+
+    enum ComputerState
+    {
+        CS_UNKNOWN,
+        CS_ONLINE,
+        CS_OFFLINE
+    };
+
+    // Ephemeral traits
+    ComputerState state;
+    PairState pairState;
+    NvAddress activeAddress;
+    uint16_t activeHttpsPort;
+    int currentGameId;
+    QString gfeVersion;
+    QString appVersion;
+    QVector<NvDisplayMode> displayModes;
+    int maxLumaPixelsHEVC;
+    int serverCodecModeSupport;
+    // Phase Desk hosts: what the GPU of the host's own screen encodes, when it is not the GPU
+    // ServerCodecModeSupport describes (a laptop with two GPUs). Used for Desktop sessions;
+    // zero means the same as serverCodecModeSupport, or not known yet.
+    int desktopCodecModeSupport = 0;
+    // Optional paired-host /serverinfo extension; zero means unknown.
+    uint32_t pyrowaveHostLinkMbps = 0;
+    // The host offers the PyroWave Test's UDP probe (7.0.0; Vibeshine/Vibepollo 2.0.1+).
+    bool pyrowaveTestable = false;
+    // The host applies relative mouse movement 1:1, with no acceleration of its own
+    // (Phase Desk Host's PhaseDeskPointerFlat): this computer's accelerated movement is sent.
+    bool pointerFlat = false;
+    // The host can create a virtual display for a session (its /serverinfo VirtualDisplayCapable).
+    // Hosts that can't, or that don't say (GFE, Sunshine without one), offer no Virtual Display.
+    bool virtualDisplayCapable = false;
+    // Phase Desk: whether the host has said (saved with the computer, so a session window knows
+    // before it asks), and why it has no virtual display when it can't make one: Phase Desk
+    // Host's VirtualDisplayUnavailableReason ("windows-arm64").
+    bool virtualDisplayKnown = false;
+    QString virtualDisplayUnavailable;
+    QString gpuModel;
+    bool isSupportedServerVersion;
+    // Transient: when true, uniqueAddresses() returns tailscaleAddress first so the
+    // poller pins the active connection to Tailscale even on the LAN (used by the
+    // host's "Tailscale" option to force the 100.x path). Never persisted.
+    bool preferTailscaleAddress = false;
+
+    // Phase Desk: per-PC network choice. sessionAddress is the address picked under
+    // "Connect Using" for this run of the app (never persisted); preferredAddress is the
+    // one made the default (persisted). uniqueAddresses() tries them first, so the poller
+    // settles on the chosen network whenever it answers. seenAddresses keeps every address
+    // the host has been reached at, so all of its networks can be offered and probed.
+    NvAddress sessionAddress;
+    bool sessionAuto = false;     // "Automatic" picked for this run: ignore the default
+    NvAddress preferredAddress;
+    mutable QStringList seenAddresses;
+
+    // Persisted traits
+    NvAddress localAddress;
+    NvAddress remoteAddress;
+    NvAddress ipv6Address;
+    NvAddress manualAddress;
+    // The host's Tailscale (100.x) endpoint, learned from StreamTweak's TAILSCALE
+    // bridge command and stored on the host itself (no separate clone tile). Probed
+    // by the poller as a fallback, so the active address becomes Tailscale when the
+    // LAN path is unreachable (remote). Persisted; not overwritten by update().
+    NvAddress tailscaleAddress;
+    QByteArray macAddress;
+    // A second network card that can wake this PC (8.1.0, issue #45), typed by the user.
+    // macAddress is the card /serverinfo answers on — the one the host streams on — and it
+    // is rewritten on every poll, so a MAC the user chose lives here instead. The magic packet
+    // goes to both: a wrong one costs nothing and cannot break a wake that already worked.
+    // Empty = none. Persisted; not overwritten by update().
+    QByteArray wakeMacAddress;
+    QString name;
+    bool hasCustomName;
+    QString uuid;
+    QSslCertificate serverCert;
+    QVector<NvApp> appList;
+    bool isNvidiaServerSoftware;
+    // Local-only tag that disambiguates multiple tiles for the same uuid.
+    // Empty for the primary tile. "tailscale" for the Tailscale clone.
+    QString aliasSuffix;
+    // When true, NvComputer::update() will not overwrite local/remote/ipv6
+    // addresses (used by Tailscale clones so the poller cannot collapse them
+    // back onto the parent's LAN endpoint). Persisted to QSettings.
+    bool isAddressPinned = false;
+    // The stage backdrop for this host, in the order it is resolved: a picture the user
+    // picked, else a colour they picked, else nothing (and the Home screen falls back to a
+    // hash of the host name). The derived pair is stored alongside the source so the
+    // gradient does not have to be re-extracted from a JPEG on every launch — and so it
+    // survives the picture being moved or deleted.
+    //
+    // It lives on the host and not on a profile deliberately: "docked" and "handheld" are
+    // two ways of using the SAME host and must look the same. Same reasoning, and the same
+    // storage, as tailscaleAddress above.
+    // 7.0.0: a picture only. The colour a host used to have (a hue from the name, a picked
+    // swatch, a pair derived from the picture) was dropped: the card is the theme's surface.
+    QString stageImagePath;
+    // The picture for the Light theme (13/10/2026): each theme keeps its own. Until one is chosen
+    // in Light (stageImageLightSet false) Light shows the Dark one, so an update changes nothing;
+    // once set — even to nothing, by Clear — it is Light's own.
+    QString stageImagePathLight;
+    bool stageImageLightSet = false;
+    // How opaque this host's card is on Home, in percent (6.0.0), so the waves of the
+    // app's floor can show through it. 0 means never set, and reads as the default — which
+    // is how every host saved before 6.0.0 arrives, with no migration. The range and the
+    // default live in ComputerModel (StageOpacityMin / StageOpacityDefault), not here.
+    int stageOpacity = 0;
+
+    // Whether StreamLight may use the StreamTweak integration on this host: link matching,
+    // remote power and Windows Update, the PIN unlock, the last-session panel, store
+    // badges, host metrics, the launch curtain, session telemetry. Streaming is never
+    // affected either way.
+    //
+    // Per host and not global, because the answer differs per host: one global switch
+    // could not tell a StreamTweak host from a plain Sunshine box, so ON would leave the
+    // wake waiting on the wrong one and OFF would kill the features on the right one.
+    // Same reasoning and the same storage as the stage* fields above.
+    //
+    // Off for a newly discovered host. A host stored by an older build has no key at all,
+    // and that case is NOT the same as off — see the seed in the QSettings constructor.
+    bool streamTweakEnabled;
+
+    // This client put the host to sleep or into hibernation (6.2.0) and has not woken it
+    // since. While it is set NOTHING in StreamLight opens a connection to the host: no
+    // serverinfo polling, no bridge request, no follow-up of an mDNS answer. A sleeping NIC
+    // with "wake on pattern match" on wakes for an incoming TCP SYN, so the first poll after
+    // this device itself woke up used to wake the host with it (measured 19/09/2026, §77).
+    // Cleared only by Wake. Persisted, so a restart of StreamLight does not wake it either.
+    bool heldAsleep = false;
+    // Remember to update isEqualSerialized() when adding fields here!
+
+    // Set when the QSettings constructor had to repair persisted addresses. Deliberately
+    // NOT serialized and NOT part of isEqualSerialized(): it is not a trait of the host, it
+    // is a message to the loader saying "the copy on disk is stale, write this one out".
+    bool migratedOnLoad = false;
+
+    // Synchronization
+    mutable CopySafeReadWriteLock lock;
+
+private:
+    uint16_t externalPort;
+};

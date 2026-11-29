@@ -1,0 +1,59 @@
+--- a/tests/linux/test-vibeshine-drm-contract.py
++++ b/tests/linux/test-vibeshine-drm-contract.py
+@@ -312,7 +312,10 @@
+ #include <libdrm/drm_fourcc.h>
+ typedef uint32_t u32;
+ typedef uint64_t u64;
+-struct drm_plane;
++enum drm_plane_type { DRM_PLANE_TYPE_OVERLAY, DRM_PLANE_TYPE_PRIMARY, DRM_PLANE_TYPE_CURSOR };
++struct drm_plane { enum drm_plane_type type; };
++static struct drm_plane primary_plane = { DRM_PLANE_TYPE_PRIMARY };
++static struct drm_plane cursor_plane = { DRM_PLANE_TYPE_CURSOR };
+ """ + plane[start:end] + r"""
+ #define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
+ 
+@@ -322,7 +325,7 @@
+         if (vkms_formats[f] != format) continue;
+         for (m = 0; vkms_format_modifiers[m] != DRM_FORMAT_MOD_INVALID; ++m) {
+             if (vkms_format_modifiers[m] == producer_modifier &&
+-                vkms_format_mod_supported(NULL, format, producer_modifier))
++                vkms_format_mod_supported(&primary_plane, format, producer_modifier))
+                 return true;
+         }
+     }
+@@ -352,19 +355,25 @@
+                 assert(can_scanout(rgb_formats[f], modifier));
+             }
+             /* NVIDIA's scanout RGB whitelist does not include AR30/XR30. */
+-            assert(!vkms_format_mod_supported(NULL, DRM_FORMAT_ARGB2101010, modifier));
+-            assert(!vkms_format_mod_supported(NULL, DRM_FORMAT_XRGB2101010, modifier));
+-            assert(!vkms_format_mod_supported(NULL, DRM_FORMAT_NV12, modifier));
++            assert(!vkms_format_mod_supported(&primary_plane, DRM_FORMAT_ARGB2101010, modifier));
++            assert(!vkms_format_mod_supported(&primary_plane, DRM_FORMAT_XRGB2101010, modifier));
++            assert(!vkms_format_mod_supported(&primary_plane, DRM_FORMAT_NV12, modifier));
+         }
+-        assert(!vkms_format_mod_supported(NULL, DRM_FORMAT_XRGB8888, nvidia_layouts[g] | 6));
+-        assert(!vkms_format_mod_supported(NULL, DRM_FORMAT_XRGB8888, nvidia_layouts[g] | (1ULL << 23)));
++        assert(!vkms_format_mod_supported(&primary_plane, DRM_FORMAT_XRGB8888, nvidia_layouts[g] | 6));
++        assert(!vkms_format_mod_supported(&primary_plane, DRM_FORMAT_XRGB8888, nvidia_layouts[g] | (1ULL << 23)));
+     }
+     /* Do not accept an unadvertised layout through the atomic-check callback. */
+-    assert(!vkms_format_mod_supported(NULL, DRM_FORMAT_XRGB8888, 0x03000000006fe010ULL));
+-    assert(!vkms_format_mod_supported(NULL, DRM_FORMAT_XRGB8888, 0x0300000000000010ULL));
+-    assert(!vkms_format_mod_supported(NULL, DRM_FORMAT_XRGB8888, 0x0100000000000001ULL));
+-    assert(!vkms_format_mod_supported(NULL, DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_INVALID));
+-
++    assert(!vkms_format_mod_supported(&primary_plane, DRM_FORMAT_XRGB8888, 0x03000000006fe010ULL));
++    assert(!vkms_format_mod_supported(&primary_plane, DRM_FORMAT_XRGB8888, 0x0300000000000010ULL));
++    assert(!vkms_format_mod_supported(&primary_plane, DRM_FORMAT_XRGB8888, 0x0100000000000001ULL));
++    assert(!vkms_format_mod_supported(&primary_plane, DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_INVALID));
++
++    /* Cursor planes take linear buffers only, so the host can read the cursor image. */
++    assert(vkms_cursor_format_modifiers[0] == DRM_FORMAT_MOD_LINEAR);
++    assert(vkms_cursor_format_modifiers[1] == DRM_FORMAT_MOD_INVALID);
++    assert(vkms_format_mod_supported(&cursor_plane, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR));
++    for (g = 0; g < ARRAY_SIZE(nvidia_layouts); ++g)
++        assert(!vkms_format_mod_supported(&cursor_plane, DRM_FORMAT_ARGB8888, nvidia_layouts[g]));
+     assert(vkms_format_modifiers[ARRAY_SIZE(vkms_format_modifiers) - 1] == DRM_FORMAT_MOD_INVALID);
+     for (i = 0; i + 1 < ARRAY_SIZE(vkms_format_modifiers); ++i) {
+         for (j = i + 1; j < ARRAY_SIZE(vkms_format_modifiers); ++j)

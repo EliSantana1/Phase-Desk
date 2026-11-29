@@ -1,0 +1,38 @@
+# Phase Desk: Windows (MSVC ABI) with clang and lld from Linux, GNU make.
+include(@PD_WIN_WORK@/qt/6.12.0/msvc2022_64/mkspecs/common/g++-win32.conf)
+QMAKE_PLATFORM          = win32
+DEFINES                -= MINGW_HAS_SECURE_API=1
+QMAKE_COMPILER_DEFINES  = _WIN32 _MSC_VER=1940
+QMAKE_COMPILER         += clang llvm
+QMAKE_CC                = @PD_WIN_WORK@/xbin-msvc-x64/cc
+QMAKE_CXX               = @PD_WIN_WORK@/xbin-msvc-x64/cxx
+QMAKE_LINK              = @PD_WIN_WORK@/xbin-msvc-x64/cxx
+QMAKE_LINK_C            = @PD_WIN_WORK@/xbin-msvc-x64/cc
+QMAKE_LINK_SHLIB        = @PD_WIN_WORK@/xbin-msvc-x64/cxx
+QMAKE_LIB               = @PD_WIN_WORK@/xbin-msvc-x64/ar -rc
+QMAKE_RC                = @PD_WIN_WORK@/xbin-msvc-x64/rc
+QMAKE_STRIP             = true
+QMAKE_OBJCOPY           = true
+QMAKE_NM                = llvm-nm -P
+QMAKE_CFLAGS_THREAD     =
+QMAKE_CXXFLAGS_THREAD   =
+QMAKE_LFLAGS_THREAD     =
+QMAKE_LFLAGS_EXCEPTIONS_ON =
+QMAKE_LFLAGS_RELEASE    =
+QMAKE_LFLAGS_CONSOLE    = -Wl,/subsystem:console
+QMAKE_LFLAGS_WINDOWS    = -Wl,/subsystem:windows
+QMAKE_PREFIX_STATICLIB  =
+QMAKE_EXTENSION_STATICLIB = lib
+QMAKE_LIB_EXTENSIONS    = lib
+QMAKE_EXT_OBJ           = .obj
+QMAKE_EXT_RES           = _res.o
+QMAKE_LIBS_GUI          = -lgdi32 -lcomdlg32 -loleaut32 -limm32 -lwinmm -lws2_32 -lole32 -luuid -luser32 -ladvapi32
+QMAKE_CFLAGS           += -Wno-microsoft-enum-value
+QMAKE_CXXFLAGS         += -Wno-microsoft-enum-value
+load(qt_config)
+
+# The project keeps its MSVC-only settings (the prebuilt libraries in libs/windows) under
+# win32-msvc; this spec builds with the MSVC ABI too.
+CONFIG += win32-msvc
+# Lets project files tell clang with the MSVC ABI from MSVC itself.
+CONFIG += clang_msvcabi

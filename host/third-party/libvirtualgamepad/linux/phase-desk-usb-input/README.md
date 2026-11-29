@@ -1,0 +1,31 @@
+# Phase Desk DualSense USB driver
+
+Out-of-tree Linux driver that publishes a **virtual USB DualSense**
+(`054c:0ce6`) with the real composite layout:
+
+- interface 0: UAC1 audio control
+- interface 1: 4-channel 48 kHz S16 playback (speaker + haptics)
+- interface 2: 2-channel 48 kHz capture (headset)
+- interface 3: HID gamepad, report descriptor and USB features from `ds5_usb.h`
+
+The USB bus is a software loopback (a renamed `dummy_hcd` with isochronous
+transfers enabled). Nothing physical is required. Proton sees a USB parent
+shared by HID and `snd-usb-audio`, which is what Wwise DualSense haptics
+match on via container ID.
+
+Userspace talks to `/dev/phase-desk-usb-input`:
+
+1. `PHASEDESK_USB_INPUT_CREATE` with a slot (0–3) and MAC
+2. `write()` 64-byte USB input reports
+3. `read()` `phasedesk_usb_input_event` records: HID output reports and haptic PCM
+
+Build against the running kernel:
+
+```sh
+./build-module "$(uname -r)"
+sudo insmod phasedesk_usb_input.ko
+```
+
+HID feature reports (calibration 0x05, pairing 0x09, firmware 0x20, sensor
+enable 0x08) are answered in the kernel so `libScePad` can initialize without
+a round-trip.

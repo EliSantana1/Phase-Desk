@@ -1,0 +1,41 @@
+<RCC>
+    <qresource prefix="/">
+        <file>gui/main.qml</file>
+        <file>gui/CaptionButtons.qml</file>
+        <file>gui/PhaseComputers.qml</file>
+        <file>gui/PdC.qml</file>
+        <file>gui/qmldir</file>
+        <file>gui/PhaseShell.qml</file>
+        <file>gui/PhaseHome.qml</file>
+        <file>gui/PhaseHostApps.qml</file>
+        <file>gui/PdHeader.qml</file>
+        <file>gui/PdButton.qml</file>
+        <file>gui/PdField.qml</file>
+        <file>gui/PdDialog.qml</file>
+        <file>gui/PdText.qml</file>
+        <file>gui/PdDrop.qml</file>
+        <file>gui/PdAccentPicker.qml</file>
+        <file>gui/PhaseProfilesDialog.qml</file>
+        <file>gui/PhasePyroWaveTestDialog.qml</file>
+        <file>gui/PdScrollBar.qml</file>
+        <file>gui/PhaseSettings.qml</file>
+        <file>gui/StreamSegue.qml</file>
+        <file>gui/Spinner.qml</file>
+        <file>gui/WakeDialog.qml</file>
+        <file>gui/QuitSegue.qml</file>
+        <file>gui/CliQuitStreamSegue.qml</file>
+        <file>gui/CliStartStreamSegue.qml</file>
+        <file>gui/ErrorMessageDialog.qml</file>
+        <file>gui/NavigableMessageDialog.qml</file>
+        <file>gui/NavigableDialog.qml</file>
+        <file>gui/CliPair.qml</file>
+        <file>gui/PairDialog.qml</file>
+        <file>gui/AddHostDialog.qml</file>
+        <file>gui/WakeMacDialog.qml</file>
+        <file>gui/PopEnter.qml</file>
+        <file>gui/PopExit.qml</file>
+        <file>gui/PadGlyph.qml</file>
+        <file>gui/ShortcutCaptureDialog.qml</file>
+        <file>gui/GamepadCaptureDialog.qml</file>
+    </qresource>
+</RCC>

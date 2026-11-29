@@ -1,0 +1,17 @@
+mingw-w64-clang-aarch64-boost
+mingw-w64-clang-aarch64-cppwinrt
+mingw-w64-clang-aarch64-curl-winssl
+mingw-w64-clang-aarch64-ffmpeg
+mingw-w64-clang-aarch64-libjpeg-turbo
+mingw-w64-clang-aarch64-libpng
+mingw-w64-clang-aarch64-libwebp
+mingw-w64-clang-aarch64-miniupnpc
+mingw-w64-clang-aarch64-nlohmann-json
+mingw-w64-clang-aarch64-openssl
+mingw-w64-clang-aarch64-opus
+mingw-w64-clang-aarch64-qt6-base
+mingw-w64-clang-aarch64-qt6-declarative
+mingw-w64-clang-aarch64-qt6-svg
+mingw-w64-clang-aarch64-qt6-tools
+mingw-w64-clang-aarch64-sdl2-ttf
+mingw-w64-clang-aarch64-sqlite

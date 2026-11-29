@@ -1,0 +1,40 @@
+diff -ruN a/linux/vibeshine-drm/vkms_plane.c b/linux/vibeshine-drm/vkms_plane.c
+--- a/linux/vibeshine-drm/vkms_plane.c
++++ b/linux/vibeshine-drm/vkms_plane.c
+@@ -84,12 +84,26 @@
+ 	DRM_FORMAT_MOD_INVALID,
+ };
+ 
++/*
++ * Cursor planes take linear buffers only. The cursor image is small and the
++ * host reads it with the CPU to draw it into the stream (and to see whether an
++ * app has hidden the pointer); a block-linear cursor buffer cannot be read that
++ * way. KWin copies the cursor into a linear buffer for this plane.
++ */
++static const u64 vkms_cursor_format_modifiers[] = {
++	DRM_FORMAT_MOD_LINEAR,
++	DRM_FORMAT_MOD_INVALID,
++};
++
+ static bool vkms_format_mod_supported(struct drm_plane *plane, u32 format,
+ 				      u64 modifier)
+ {
+ 	if (modifier == DRM_FORMAT_MOD_LINEAR)
+ 		return true;
+ 
++	if (plane->type == DRM_PLANE_TYPE_CURSOR)
++		return false;
++
+ 	switch (modifier) {
+ 	case DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 2, 6, 5):
+ 	case DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 2, 6, 4):
+@@ -326,7 +340,8 @@
+ 	plane = drmm_universal_plane_alloc(dev, struct vkms_plane, base, 0,
+ 					   &vkms_plane_funcs,
+ 					   vkms_formats, ARRAY_SIZE(vkms_formats),
+-					   vkms_format_modifiers,
++					   vkms_config_plane_get_type(plane_cfg) == DRM_PLANE_TYPE_CURSOR ?
++						   vkms_cursor_format_modifiers : vkms_format_modifiers,
+ 					   vkms_config_plane_get_type(plane_cfg),
+ 					   NULL);
+ 	if (IS_ERR(plane))

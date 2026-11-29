@@ -1,0 +1,20 @@
+{
+  "_about": "Web interface files that may contain gaming wording, and why it is not shown while Compatibility Options is off. gaming_scan.py fails when a file is not listed here or has more gaming items than its reviewed count.",
+  "components/app-edit/AppCompatibilitySettings.vue": [5, "Gamepad type row rendered only with Compatibility Options"],
+  "components/app-edit/AppEditCoverModal.vue": [3, "Playnite notes shown only for Playnite-linked apps (hidden without Compatibility Options)"],
+  "components/app-edit/lossless.ts": [2, "Frame generation editor, rendered only with Compatibility Options"],
+  "components/library/LibraryProviderSetup.vue": [19, "Game library setup, rendered only with Compatibility Options"],
+  "components/settings/PlaynitePolicySettings.vue": [2, "Integrations page only (Compatibility Options)"],
+  "components/settings/SettingsIntegrationPath.vue": [17, "RTSS/Lossless/Playnite paths: gaming settings groups hidden without Compatibility Options"],
+  "components/ui/types.ts": [1, "Icon name list (code, not shown)"],
+  "configs/configSelectOptions.ts": [17, "Options of gaming settings hidden without Compatibility Options"],
+  "configs/settingsSchema.ts": [37, "Gaming settings listed in gamingSettingKeys/gamingGroupIds; Compatibility Options texts"],
+  "utils/webrtc/browserGamepad.ts": [1, "Browser stream controller code (not shown)"],
+  "views/ApplicationView.vue": [67, "Frame generation section, game picker and provider notices: Compatibility Options or provider-linked apps only"],
+  "views/BrowserStreamView.vue": [1, "Gamepad icon only for Steam apps, which are filtered without Compatibility Options"],
+  "views/IntegrationsView.vue": [141, "Integrations page shows only a notice without Compatibility Options"],
+  "views/LibraryView.vue": [13, "Playnite cleanup and provider marks: Compatibility Options or provider-linked apps only"],
+  "views/LogsView.vue": [2, "Playnite log sources filtered without Compatibility Options"],
+  "views/OverviewView.vue": [2, "Controller driver banner shown only with Compatibility Options"],
+  "views/SettingsView.vue": [12, "Gaming summary and library links gated; Compatibility Options texts"]
+}

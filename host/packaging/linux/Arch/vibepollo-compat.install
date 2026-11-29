@@ -1,0 +1,18 @@
+# Phase Desk Host compatibility package (gaming features for personal computers).
+# Installs, updates and removes its game controller driver.
+
+post_install() {
+  /usr/libexec/vibeshine/phase-desk-usb-input-install install || {
+    echo "==> ACTION REQUIRED: the game controller driver is unavailable or needs a reboot; see the error above." >&2
+    echo "    Retry: sudo /usr/libexec/vibeshine/phase-desk-usb-input-install install" >&2
+  }
+}
+
+post_upgrade() {
+  post_install
+}
+
+pre_remove() {
+  /usr/libexec/vibeshine/phase-desk-usb-input-install remove || \
+    echo "warning: could not remove the game controller driver cleanly." >&2
+}

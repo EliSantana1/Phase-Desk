@@ -1,0 +1,118 @@
+--- a/linux/kwin_gpu_interposer.cpp
++++ b/linux/kwin_gpu_interposer.cpp
+@@ -110,6 +110,10 @@
+     return is_pci_render_device(device) && device->deviceinfo.pci->vendor_id == 0x10de;
+   }
+ 
++  bool is_intel_render_device(const drmDevicePtr device) {
++    return is_pci_render_device(device) && device->deviceinfo.pci->vendor_id == 0x8086;
++  }
++
+   std::optional<drmPciBusInfo> parse_pci_device(const char *value) {
+     unsigned int domain = 0;
+     unsigned int bus = 0;
+@@ -146,18 +150,17 @@
+   /**
+    * @brief Whether a GPU may render the virtual outputs.
+    *
+-   * Association was built and validated for NVIDIA, and the automatic choice
+-   * never picks anything else. A GPU of another vendor qualifies only when
+-   * VIBESHINE_KWIN_RENDER_PCI names a device and
+-   * VIBESHINE_KWIN_RENDER_ANY_VENDOR is "1", so a compositor that was not
+-   * given both behaves exactly as before.
++   * Association is validated for NVIDIA and Intel. A GPU of another vendor
++   * qualifies only when VIBESHINE_KWIN_RENDER_PCI names a device and
++   * VIBESHINE_KWIN_RENDER_ANY_VENDOR is "1". Which of the allowed devices is
++   * taken without a name is decided in select_render_device().
+    */
+   bool is_selectable_render_device(const drmDevicePtr device) {
+     const auto *any_vendor = std::getenv(kAnyVendorEnvironment.data());
+     if (any_vendor && std::strcmp(any_vendor, "1") == 0 && render_device_explicitly_named()) {
+       return is_pci_render_device(device);
+     }
+-    return is_nvidia_render_device(device);
++    return is_nvidia_render_device(device) || is_intel_render_device(device);
+   }
+ 
+   drmDevicePtr select_render_device(drmDevicePtr devices[], const int count) {
+@@ -173,11 +176,20 @@
+       return nullptr;
+     }
+     drmDevicePtr selected = nullptr;
++    drmDevicePtr only_gpu = nullptr;
+     int matches = 0;
++    int gpus = 0;
+     for (int index = 0; index < count; ++index) {
+       auto *const candidate = devices[index];
+-      if (!is_selectable_render_device(candidate) ||
+-          (configured && !pci_matches(*candidate->businfo.pci, *configured))) {
++      if (is_pci_render_device(candidate)) {
++        only_gpu = candidate;
++        ++gpus;
++      }
++      // A name picks among every device association is allowed for. Without
++      // one the choice is made among NVIDIA devices.
++      if (configured ?
++            !is_selectable_render_device(candidate) || !pci_matches(*candidate->businfo.pci, *configured) :
++            !is_nvidia_render_device(candidate)) {
+         continue;
+       }
+       if (!selected || pci_precedes(*candidate->businfo.pci, *selected->businfo.pci)) {
+@@ -188,6 +200,12 @@
+     if (matches == 1) {
+       return selected;
+     }
++    if (!configured && matches == 0 && gpus == 1 && is_intel_render_device(only_gpu)) {
++      // An Intel GPU that is the machine's only GPU is the one KWin composites
++      // with, so the virtual outputs are drawn on it instead of being filled
++      // through the CPU. Beside any other GPU the choice needs a name.
++      return only_gpu;
++    }
+     if (matches > 1 && !ambiguous_gpu_logged.exchange(true, std::memory_order_relaxed)) {
+       constexpr char message[] =
+         "[vibeshine-kwin-gpu] multiple NVIDIA render devices found; using lowest PCI address for virtual outputs unless VIBESHINE_KWIN_RENDER_PCI selects another\n";
+--- a/tests/linux/test-kwin-gpu-routing.cpp
++++ b/tests/linux/test-kwin-gpu-routing.cpp
+@@ -234,6 +234,7 @@
+     device_fixture virtio(DRM_BUS_PCI, 0x1af4, 3);
+     device_fixture nvidia_one(DRM_BUS_PCI, 0x10de, 1);
+     device_fixture nvidia_two(DRM_BUS_PCI, 0x10de, 2);
++    device_fixture intel(DRM_BUS_PCI, 0x8086, 6);
+     device_fixture unrelated_faux(DRM_BUS_FAUX, 0, 0, "unrelated");
+     virtual_device = &virtual_kms;
+     console_device = &virtio;
+@@ -414,6 +415,23 @@
+       native_devices = {&virtual_kms, &virtio};
+       require_fallback();
+     });
++    run("an Intel GPU that is the machine's only GPU draws the virtual outputs", [&] {
++      native_devices = {&virtual_kms, &intel};
++      require_routed(gbm_create_device(virtual_kms.fd), intel);
++    });
++    run("an Intel GPU beside another GPU is not chosen without a name", [&] {
++      native_devices = {&virtual_kms, &virtio, &intel};
++      require_fallback();
++    });
++    run("NVIDIA keeps the automatic choice beside an Intel GPU", [&] {
++      native_devices = {&intel, &virtual_kms, &nvidia_one};
++      require_routed(gbm_create_device(virtual_kms.fd), nvidia_one);
++    });
++    run("a named Intel GPU is chosen beside NVIDIA without the any-vendor switch", [&] {
++      native_devices = {&intel, &virtual_kms, &nvidia_one};
++      setenv("VIBESHINE_KWIN_RENDER_PCI", "0000:06:00.0", 1);
++      require_routed(gbm_create_device(virtual_kms.fd), intel);
++    });
+ #ifdef VIBESHINE_KWIN_NATIVE_ALLOCATOR
+     run("native compatibility selects NVIDIA only for the managed virtual output", [&] {
+       int manager, selected;
+--- a/tests/linux/test-kwin-gpu-bridge-contract.py
++++ b/tests/linux/test-kwin-gpu-bridge-contract.py
+@@ -43,6 +43,8 @@
+         "DRM_BUS_FAUX",
+         'std::strcmp(device->businfo.faux->name, "vibeshine")',
+         "deviceinfo.pci->vendor_id == 0x10de",
++        "deviceinfo.pci->vendor_id == 0x8086",
++        "gpus == 1 && is_intel_render_device(only_gpu)",
+         "matches > 1",
+         "VIBESHINE_KWIN_RENDER_PCI",
+         "VIBESHINE_KWIN_RENDER_ANY_VENDOR",

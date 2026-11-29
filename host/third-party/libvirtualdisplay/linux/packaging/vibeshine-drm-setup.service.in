@@ -1,0 +1,11 @@
+[Unit]
+Description=Build and install Phase Desk HDR DRM module
+After=local-fs.target
+Before=vibeshine-vkms.service display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=@VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR@/vibeshine-drm-install install
+SuccessExitStatus=4 5
+TimeoutStartSec=10min
+UMask=0022

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Phase Desk Host Tray
+Comment=Status and controls for Phase Desk Host
+Exec=@CMAKE_INSTALL_FULL_BINDIR@/vibepollo-tray
+TryExec=@CMAKE_INSTALL_FULL_BINDIR@/vibepollo-tray
+Icon=phase-desk-host
+Terminal=false
+Categories=RemoteAccess;Network;
+X-KDE-autostart-after=panel

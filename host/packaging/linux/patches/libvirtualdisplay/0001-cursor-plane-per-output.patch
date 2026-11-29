@@ -1,0 +1,104 @@
+diff -ruN a/linux/packaging/vibeshine-vkms b/linux/packaging/vibeshine-vkms
+--- a/linux/packaging/vibeshine-vkms
++++ b/linux/packaging/vibeshine-vkms
+@@ -225,7 +225,7 @@
+ 
+   for ((index = 0; index < VKMS_OUTPUT_COUNT; ++index)); do
+     case "$group:$name" in
+-      "planes:plane${index}" | "crtcs:crtc${index}" | "encoders:encoder${index}")
++      "planes:plane${index}" | "planes:cursor${index}" | "crtcs:crtc${index}" | "encoders:encoder${index}")
+         return 0
+         ;;
+       "connectors:Virtual-$((index + 1))")
+@@ -336,6 +336,8 @@
+     link_directory_is_managed \
+       "$VKMS_DEVICE_DIR/planes/plane${index}/possible_crtcs" "crtc${index}" || return 1
+     link_directory_is_managed \
++      "$VKMS_DEVICE_DIR/planes/cursor${index}/possible_crtcs" "crtc${index}" || return 1
++    link_directory_is_managed \
+       "$VKMS_DEVICE_DIR/encoders/encoder${index}/possible_crtcs" "crtc${index}" || return 1
+     link_directory_is_managed \
+       "$VKMS_DEVICE_DIR/connectors/Virtual-$((index + 1))/possible_encoders" "encoder${index}" || return 1
+@@ -419,6 +421,8 @@
+       "$VKMS_DEVICE_DIR/encoders/encoder${index}/possible_crtcs/crtc${index}" || rc=1
+     remove_link_if_present \
+       "$VKMS_DEVICE_DIR/planes/plane${index}/possible_crtcs/crtc${index}" || rc=1
++    remove_link_if_present \
++      "$VKMS_DEVICE_DIR/planes/cursor${index}/possible_crtcs/crtc${index}" || rc=1
+   done
+   ((rc == 0)) || return "$rc"
+ 
+@@ -426,6 +430,7 @@
+     remove_configfs_item "$VKMS_DEVICE_DIR/connectors/Virtual-$((index + 1))" connector || rc=1
+     remove_configfs_item "$VKMS_DEVICE_DIR/encoders/encoder${index}" encoder || rc=1
+     remove_configfs_item "$VKMS_DEVICE_DIR/planes/plane${index}" plane || rc=1
++    remove_configfs_item "$VKMS_DEVICE_DIR/planes/cursor${index}" plane || rc=1
+     remove_configfs_item "$VKMS_DEVICE_DIR/crtcs/crtc${index}" crtc || rc=1
+   done
+   ((rc == 0)) || return "$rc"
+@@ -488,7 +493,7 @@
+ }
+ 
+ validate_topology() {
+-  local index plane crtc encoder connector
++  local index plane cursor crtc encoder connector
+ 
+   validate_device_layout || return 1
+   cleanup_is_safe || return 1
+@@ -511,6 +516,11 @@
+       return 1
+     fi
+     validate_link "$plane/possible_crtcs/crtc${index}" "$crtc" || return 1
++    cursor="$VKMS_DEVICE_DIR/planes/cursor${index}"
++    if [[ -e "$cursor" || -L "$cursor" ]]; then
++      attribute_equals "$cursor/type" 2 || return 1
++      validate_link "$cursor/possible_crtcs/crtc${index}" "$crtc" || return 1
++    fi
+     validate_link "$encoder/possible_crtcs/crtc${index}" "$crtc" || return 1
+     validate_link "$connector/possible_encoders/encoder${index}" "$encoder" || return 1
+   done
+@@ -537,6 +547,8 @@
+   for ((index = 0; index < VKMS_OUTPUT_COUNT; ++index)); do
+     create_configfs_item "$VKMS_DEVICE_DIR/planes/plane${index}" plane || return 1
+     write_attribute "$VKMS_DEVICE_DIR/planes/plane${index}/type" 1 || return 1
++    create_configfs_item "$VKMS_DEVICE_DIR/planes/cursor${index}" plane || return 1
++    write_attribute "$VKMS_DEVICE_DIR/planes/cursor${index}/type" 2 || return 1
+   done
+   for ((index = 0; index < VKMS_OUTPUT_COUNT; ++index)); do
+     create_configfs_item "$VKMS_DEVICE_DIR/crtcs/crtc${index}" crtc || return 1
+@@ -563,6 +575,7 @@
+     connector="$VKMS_DEVICE_DIR/connectors/Virtual-$((index + 1))"
+ 
+     ln -s -- "$crtc" "$plane/possible_crtcs/crtc${index}" || return 1
++    ln -s -- "$crtc" "$VKMS_DEVICE_DIR/planes/cursor${index}/possible_crtcs/crtc${index}" || return 1
+     ln -s -- "$crtc" "$encoder/possible_crtcs/crtc${index}" || return 1
+     ln -s -- "$encoder" "$connector/possible_encoders/encoder${index}" || return 1
+   done
+diff -ruN a/tests/linux/test-vibeshine-vkms.sh b/tests/linux/test-vibeshine-vkms.sh
+--- a/tests/linux/test-vibeshine-vkms.sh
++++ b/tests/linux/test-vibeshine-vkms.sh
+@@ -122,10 +122,12 @@
+   connector="$VKMS_DEVICE_DIR/connectors/Virtual-$((pipeline + 1))"
+ 
+   assert_file_value "$plane/type" 1
++  assert_file_value "$VKMS_DEVICE_DIR/planes/cursor${pipeline}/type" 2
+   assert_file_value "$crtc/writeback" 0
+   assert_file_value "$connector/status" "$CONNECTOR_STATUS_DISCONNECTED"
+   assert_file_value "$connector/requested_mode" "0 0 0"
+   assert_link_target "$plane/possible_crtcs/crtc${pipeline}" "$crtc"
++  assert_link_target "$VKMS_DEVICE_DIR/planes/cursor${pipeline}/possible_crtcs/crtc${pipeline}" "$crtc"
+   assert_link_target "$encoder/possible_crtcs/crtc${pipeline}" "$crtc"
+   assert_link_target "$connector/possible_encoders/encoder${pipeline}" "$encoder"
+ done
+@@ -175,7 +177,10 @@
+     [[ -e "$entry" || -L "$entry" ]] || continue
+     ((count += 1))
+   done
+-  [[ $count -eq $VKMS_OUTPUT_COUNT ]] || fail "${group}: expected ${VKMS_OUTPUT_COUNT} items after restart, found ${count}"
++  expected=$VKMS_OUTPUT_COUNT
++  # Each output has a primary plane and a cursor plane.
++  [[ $group == planes ]] && expected=$((VKMS_OUTPUT_COUNT * 2))
++  [[ $count -eq $expected ]] || fail "${group}: expected ${expected} items after restart, found ${count}"
+ done
+ 
+ response=$(printf 'disconnect Virtual-2\n' | control_connection 0) || fail "root handoff disconnect failed"

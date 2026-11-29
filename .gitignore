@@ -1,0 +1,13 @@
+# Package and build output of packaging/
+/packaging/arch/src/
+/packaging/arch/pkg/
+/packaging/arch/*.pkg.tar.zst
+/packaging/arch/*.run
+/packaging/arch/*.log
+/packaging/flatpak/out/
+/packaging/flatpak/repo/
+/packaging/flatpak/.fb/
+/packaging/flatpak/.flatpak-builder/
+/packaging/flatpak/*.flatpak
+/packaging/flatpak/*.log
+__pycache__/

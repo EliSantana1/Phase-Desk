@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Phase Desk
+GenericName=Remote Desktop
+Comment=Connect to the desktop of your computers running a Sunshine-compatible host application
+Exec=phase-desk
+Icon=local.phasedesk.PhaseDesk
+Terminal=false
+Type=Application
+Categories=Network;RemoteAccess;
+Keywords=remote;desktop;rdp;vnc;sunshine;moonlight;
+StartupWMClass=local.phasedesk.PhaseDesk

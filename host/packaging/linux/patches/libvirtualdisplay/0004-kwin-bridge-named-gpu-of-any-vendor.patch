@@ -1,0 +1,175 @@
+--- a/linux/kwin_gpu_interposer.cpp
++++ b/linux/kwin_gpu_interposer.cpp
+@@ -34,6 +34,8 @@
+ 
+   constexpr std::string_view kRenderPciEnvironment = "VIBESHINE_KWIN_RENDER_PCI";
+   constexpr std::string_view kPreloadActiveEnvironment = "VIBESHINE_KWIN_GPU_PRELOAD_ACTIVE";
++  // A named GPU of another vendor is associated only when this is "1".
++  constexpr std::string_view kAnyVendorEnvironment = "VIBESHINE_KWIN_RENDER_ANY_VENDOR";
+ 
+   std::atomic<gbm_create_device_fn> real_gbm_create_device {nullptr};
+   std::atomic<gbm_device_destroy_fn> real_gbm_device_destroy {nullptr};
+@@ -97,13 +99,17 @@
+       std::strcmp(device->businfo.faux->name, "vibeshine") == 0;
+   }
+ 
+-  bool is_nvidia_render_device(const drmDevicePtr device) {
++  bool is_pci_render_device(const drmDevicePtr device) {
+     return device && device->bustype == DRM_BUS_PCI && device->businfo.pci &&
+-      device->deviceinfo.pci && device->deviceinfo.pci->vendor_id == 0x10de &&
++      device->deviceinfo.pci &&
+       (device->available_nodes & (1 << DRM_NODE_RENDER)) != 0 &&
+       device->nodes && device->nodes[DRM_NODE_RENDER];
+   }
+ 
++  bool is_nvidia_render_device(const drmDevicePtr device) {
++    return is_pci_render_device(device) && device->deviceinfo.pci->vendor_id == 0x10de;
++  }
++
+   std::optional<drmPciBusInfo> parse_pci_device(const char *value) {
+     unsigned int domain = 0;
+     unsigned int bus = 0;
+@@ -132,6 +138,28 @@
+       std::tie(right.domain, right.bus, right.dev, right.func);
+   }
+ 
++  bool render_device_explicitly_named() {
++    const auto *value = std::getenv(kRenderPciEnvironment.data());
++    return value && *value && parse_pci_device(value).has_value();
++  }
++
++  /**
++   * @brief Whether a GPU may render the virtual outputs.
++   *
++   * Association was built and validated for NVIDIA, and the automatic choice
++   * never picks anything else. A GPU of another vendor qualifies only when
++   * VIBESHINE_KWIN_RENDER_PCI names a device and
++   * VIBESHINE_KWIN_RENDER_ANY_VENDOR is "1", so a compositor that was not
++   * given both behaves exactly as before.
++   */
++  bool is_selectable_render_device(const drmDevicePtr device) {
++    const auto *any_vendor = std::getenv(kAnyVendorEnvironment.data());
++    if (any_vendor && std::strcmp(any_vendor, "1") == 0 && render_device_explicitly_named()) {
++      return is_pci_render_device(device);
++    }
++    return is_nvidia_render_device(device);
++  }
++
+   drmDevicePtr select_render_device(drmDevicePtr devices[], const int count) {
+     const auto *configured_value = std::getenv(kRenderPciEnvironment.data());
+     const auto configured = configured_value && *configured_value ?
+@@ -148,7 +176,7 @@
+     int matches = 0;
+     for (int index = 0; index < count; ++index) {
+       auto *const candidate = devices[index];
+-      if (!is_nvidia_render_device(candidate) ||
++      if (!is_selectable_render_device(candidate) ||
+           (configured && !pci_matches(*candidate->businfo.pci, *configured))) {
+         continue;
+       }
+@@ -204,7 +232,7 @@
+     // the verified real render node for the selected PCI device.
+     drmDevicePtr opened = nullptr;
+     const bool matches = drmGetNodeTypeFromFd(fd) == DRM_NODE_RENDER &&
+-      get_device(fd, 0, &opened) == 0 && is_nvidia_render_device(opened) &&
++      get_device(fd, 0, &opened) == 0 && is_selectable_render_device(opened) &&
+       pci_matches(*opened->businfo.pci, identity);
+     drmFreeDevice(&opened);
+     if (!matches) {
+@@ -220,7 +248,7 @@
+     }
+     char message[224] {};
+     const auto length = std::snprintf(message, sizeof(message),
+-      "[vibeshine-kwin-gpu] virtual GBM uses NVIDIA render node %04x:%02x:%02x.%u; seat DRM devices unchanged\n",
++      "[vibeshine-kwin-gpu] virtual GBM uses render node %04x:%02x:%02x.%u; seat DRM devices unchanged\n",
+       identity.domain, identity.bus, identity.dev, identity.func);
+     if (length > 0) {
+       (void)write(STDERR_FILENO, message,
+@@ -398,7 +426,7 @@
+       drmDevicePtr render = nullptr;
+       const auto get_device = resolve_real_function(real_drm_get_device2, "drmGetDevice2");
+       void *selected = nullptr;
+-      if (get_device && get_device(fd, 0, &render) == 0 && is_nvidia_render_device(render) &&
++      if (get_device && get_device(fd, 0, &render) == 0 && is_selectable_render_device(render) &&
+           pci_matches(*render->businfo.pci, identity)) {
+         selected = function(manager, render);
+       }
+--- a/tests/linux/test-kwin-gpu-routing.cpp
++++ b/tests/linux/test-kwin-gpu-routing.cpp
+@@ -167,6 +167,7 @@
+     reject_render_gbm = reject_render_type = false;
+     legacy_allocator_symbol = native_allocator_symbol = false;
+     unsetenv("VIBESHINE_KWIN_RENDER_PCI");
++    unsetenv("VIBESHINE_KWIN_RENDER_ANY_VENDOR");
+   }
+ 
+   void require_original_devices() {
+@@ -351,6 +352,37 @@
+       setenv("VIBESHINE_KWIN_RENDER_PCI", "0000:03:00.0", 1);
+       require_fallback();
+     });
++    run("a named GPU of another vendor is refused without the any-vendor switch", [&] {
++      setenv("VIBESHINE_KWIN_RENDER_PCI", "0000:03:00.0", 1);
++      require_fallback();
++    });
++    run("the any-vendor switch associates exactly the named GPU", [&] {
++      setenv("VIBESHINE_KWIN_RENDER_PCI", "0000:03:00.0", 1);
++      setenv("VIBESHINE_KWIN_RENDER_ANY_VENDOR", "1", 1);
++      require_routed(gbm_create_device(virtual_kms.fd), virtio);
++    });
++    run("the any-vendor switch still lets a name choose an NVIDIA device", [&] {
++      setenv("VIBESHINE_KWIN_RENDER_PCI", "0000:01:00.0", 1);
++      setenv("VIBESHINE_KWIN_RENDER_ANY_VENDOR", "1", 1);
++      require_routed(gbm_create_device(virtual_kms.fd), nvidia_one);
++    });
++    run("the any-vendor switch alone keeps the automatic choice NVIDIA-only", [&] {
++      native_devices = {&virtual_kms, &virtio};
++      setenv("VIBESHINE_KWIN_RENDER_ANY_VENDOR", "1", 1);
++      require_fallback();
++    });
++    run("the any-vendor switch does not rescue an invalid or unmatched name", [&] {
++      setenv("VIBESHINE_KWIN_RENDER_ANY_VENDOR", "1", 1);
++      setenv("VIBESHINE_KWIN_RENDER_PCI", "0000:03:00.0junk", 1);
++      require_fallback();
++      setenv("VIBESHINE_KWIN_RENDER_PCI", "0000:04:00.0", 1);
++      require_fallback();
++    });
++    run("only the value 1 turns the any-vendor switch on", [&] {
++      setenv("VIBESHINE_KWIN_RENDER_PCI", "0000:03:00.0", 1);
++      setenv("VIBESHINE_KWIN_RENDER_ANY_VENDOR", "yes", 1);
++      require_fallback();
++    });
+     run("render-node renumbering is rejected after open", [&] {
+       renumbered_device = &nvidia_two;
+       require_fallback();
+@@ -425,6 +457,19 @@
+         "invalid PCI choice did not preserve native compatibility");
+       require_original_devices();
+     });
++    run("native compatibility takes a named GPU of another vendor only with the switch", [&] {
++      setenv("VIBESHINE_KWIN_RENDER_PCI", "0000:03:00.0", 1);
++      int original, selected;
++      render_device_body = [&](const void *, drmDevicePtr device) -> void * {
++        return device == &virtio.record ? static_cast<void *>(&selected) : static_cast<void *>(&original);
++      };
++      require(vibeshine_kwin_render_device(nullptr, &virtual_kms.record) == &original,
++        "another vendor's GPU was associated without the switch");
++      setenv("VIBESHINE_KWIN_RENDER_ANY_VENDOR", "1", 1);
++      require(vibeshine_kwin_render_device(nullptr, &virtual_kms.record) == &selected,
++        "the named GPU was not associated");
++      require_original_devices();
++    });
+     run("unmatched native ABI leaves render compatibility unchanged", [&] {
+       native_hooks_enabled = false;
+       int original;
+--- a/tests/linux/test-kwin-gpu-bridge-contract.py
++++ b/tests/linux/test-kwin-gpu-bridge-contract.py
+@@ -45,6 +45,8 @@
+         "deviceinfo.pci->vendor_id == 0x10de",
+         "matches > 1",
+         "VIBESHINE_KWIN_RENDER_PCI",
++        "VIBESHINE_KWIN_RENDER_ANY_VENDOR",
++        "render_device_explicitly_named()) {",
+         "vibeshine_kwin_gpu_interposer_abi",
+         "return 7",
+         "stop_kwin_preload_inheritance",

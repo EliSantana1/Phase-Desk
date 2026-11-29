@@ -1,0 +1,12 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = phase-desk-host
+
+[Action]
+Description = Safely stopping Phase Desk Host before package replacement
+When = PreTransaction
+Exec = /usr/libexec/vibeshine/vibepollo-package-preflight
+AbortOnFail

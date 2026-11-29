@@ -1,0 +1,23 @@
+# Phase Desk Host for Windows: the gaming parts of the install stage.
+#
+# These are never in the main installer, so a computer gets nothing gaming-related
+# unless its user turns on Compatibility Options and then installs the separate
+# Compatibility Options package. One path per line, relative to the stage; a path
+# ending in "/" is a folder. Paths missing from a stage (e.g. x64-only drivers on
+# ARM64) are skipped.
+
+# DualSense haptics helper
+tools/vibepollo_dualsense_haptics.exe
+tools/vibepollo_dualsense_audio.dll
+licenses/dualsense_usbip_NOTICES.txt
+# DualSense haptics transport (Microsoft-signed USB/IP driver, x64)
+drivers/usbip-win2/
+# Virtual gamepad driver, and its cleanup of earlier installs
+drivers/vhf-gamepad/
+# Game library launcher
+tools/playnite-launcher.exe
+# Virtual game controller driver installer (ViGEmBus), added by fetch_vigembus.py
+scripts/vigembus_installer.exe
+# Game artwork
+assets/steam.png
+assets/playnite_boxart.png
