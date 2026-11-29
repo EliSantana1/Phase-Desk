@@ -31,9 +31,9 @@
 /* #undef SDL_VENDOR_INFO */
 
 #ifdef SDL_VENDOR_INFO
-#define SDL_REVISION "SDL-3.4.2-683181b (" SDL_VENDOR_INFO ")"
+#define SDL_REVISION "SDL-3.4.18-829a65d (" SDL_VENDOR_INFO ")"
 #else
-#define SDL_REVISION "SDL-3.4.2-683181b"
+#define SDL_REVISION "SDL-3.4.18-829a65d"
 #endif
 
 #endif /* SDL_revision_h_ */

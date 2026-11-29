@@ -36,7 +36,7 @@ copyright notices.
 | [PyroWave](https://github.com/Themaister/pyrowave) (Hans-Kristian Arntzen) | MIT |
 | [SAxense](https://github.com/egormanga/SAxense) (Egor Vorontsov), via Nonary's Moonlight fork | MPL-2.0 |
 | AntiHooking (from Moonlight), which uses [Microsoft Detours](https://github.com/microsoft/Detours) | GPL-3.0 (Detours: MIT) |
-| Prebuilt Windows libraries in `client/libs/windows`, as they came with StreamLight's source: [FFmpeg](https://ffmpeg.org/), [SDL](https://www.libsdl.org/), [OpenSSL](https://www.openssl.org/), [Opus](https://opus-codec.org/), [dav1d](https://code.videolan.org/videolan/dav1d), [libplacebo](https://code.videolan.org/videolan/libplacebo), Detours, discord-rpc | FFmpeg and libplacebo: LGPL-2.1+; SDL: zlib; OpenSSL: Apache-2.0; Opus: BSD-3-Clause; dav1d: BSD-2-Clause; Detours and discord-rpc: MIT |
+| Prebuilt Windows libraries in `client/libs/windows`: Moonlight 6.2.0's signed x64 and ARM64 copies, built by [moonlight-deps](https://github.com/cgutman/moonlight-deps) release v19 (`client/libs/README.md`): [FFmpeg](https://ffmpeg.org/), [SDL](https://www.libsdl.org/), [OpenSSL](https://www.openssl.org/), [Opus](https://opus-codec.org/), [dav1d](https://code.videolan.org/videolan/dav1d), [libplacebo](https://code.videolan.org/videolan/libplacebo), Detours, discord-rpc | FFmpeg and libplacebo: LGPL-2.1+; SDL: zlib; OpenSSL: Apache-2.0; Opus: BSD-3-Clause; dav1d: BSD-2-Clause; Detours and discord-rpc: MIT |
 
 ### Host (`host/third-party/`)
 
