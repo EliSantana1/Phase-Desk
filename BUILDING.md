@@ -65,3 +65,5 @@ The installers are written to `PD_WIN_WORK/installers`.
 
 - `tools/check_no_gaming_words.py`: no gaming wording outside the host's Compatibility Options.
 - Both Linux builds above with their checks, and the Windows installers for x64 and ARM64.
+- `packaging/release/make-source-archives.py OUT_DIR`: the source code of the prebuilt parts
+  (CREDITS.md). Upload its archives and `SOURCES.txt` with the release.

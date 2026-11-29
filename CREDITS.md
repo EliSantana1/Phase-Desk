@@ -70,6 +70,14 @@ copyright notices.
 | [ViGEmBus](https://github.com/nefarius/ViGEmBus) installer (Nefarius), for the optional Compatibility Options | `host/third-party/windows-prebuilt/vigembus` | BSD-3-Clause |
 | [usbip-win2](https://github.com/vadimgrn/usbip-win2) installer, for the optional Compatibility Options | `host/third-party/windows-prebuilt/usbip` | GPL-3.0 |
 
+### Source code of the prebuilt parts
+
+Each release carries the source code of the parts above that were built by other projects, next
+to its downloads: the FFmpeg builds in the host, the client's Windows libraries, the libraries in
+the Linux client's Flatpak, and usbip-win2. `SOURCES.txt` in the release says which archive holds
+what, at which version. `packaging/release/make-source-archives.py` makes them. Qt is used
+unmodified, and its source code is available from the [Qt Project](https://download.qt.io/archive/qt/).
+
 ## Fetched while building
 
 These come from their own projects when Phase Desk is built and are not stored here:
