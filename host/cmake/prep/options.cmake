@@ -52,6 +52,9 @@ if(UNIX)
     option(SUNSHINE_CONFIGURE_HOMEBREW
             "Configure Homebrew formula. Recommended to use with SUNSHINE_CONFIGURE_ONLY" OFF)
 endif()
+if(SUNSHINE_BUILD_HOMEBREW OR SUNSHINE_CONFIGURE_HOMEBREW)
+    message(FATAL_ERROR "Homebrew builds of Phase Desk Host are not supported.")
+endif()
 
 if(APPLE)
     option(SUNSHINE_CONFIGURE_PORTFILE
@@ -79,6 +82,14 @@ elseif(UNIX)  # Linux
             "Configure files required for AUR. Recommended to use with SUNSHINE_CONFIGURE_ONLY" OFF)
     option(SUNSHINE_CONFIGURE_FLATPAK_MAN
             "Configure manifest file required for Flatpak build. Recommended to use with SUNSHINE_CONFIGURE_ONLY" OFF)
+
+    # Phase Desk Host is packaged for Linux as an Arch package (packaging/arch in the repository).
+    foreach(_unsupported IN ITEMS SUNSHINE_BUILD_APPIMAGE SUNSHINE_BUILD_FLATPAK SUNSHINE_CONFIGURE_FLATPAK_MAN)
+        if(${_unsupported})
+            message(FATAL_ERROR "${_unsupported}: AppImage and Flatpak builds of Phase Desk Host are not supported; "
+                    "they cannot run its system services (see packaging/arch).")
+        endif()
+    endforeach()
 
     # Linux capture methods
     option(SUNSHINE_ENABLE_CUDA

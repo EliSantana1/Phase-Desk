@@ -59,7 +59,6 @@ copyright notices.
 | SudoVDA interface headers (SudoMaker), carried over from Apollo | no separate notice in the files |
 | [googletest](https://github.com/google/googletest) (tests only) | BSD-3-Clause |
 | [doxyconfig](https://github.com/LizardByte/doxyconfig) (documentation tooling) | MIT |
-| [flatpak-builder-tools](https://github.com/flatpak/flatpak-builder-tools) and [Flathub shared-modules](https://github.com/flathub/shared-modules) (packaging) | MIT and per module |
 
 ### Prebuilt components included in this repository
 
