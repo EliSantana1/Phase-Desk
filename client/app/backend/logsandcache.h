@@ -39,10 +39,6 @@ public:
     QString coverSummary() const { return m_CoverSummary; }
     bool hasCovers() const { return m_Covers > 0; }
 
-    // The folder a choice means (Path::LogDirChoice), for the list the user picks from.
-    // For "custom" it is the folder picked last time, or empty if there was never one.
-    Q_INVOKABLE QString choicePath(int choice) const;
-
     // 8.5.0: the TV service's log (%ProgramData%\FoggyBytes\StreamLight\logs\service.log, the
     // rolled-over service.log.1 first) copied into the log folder as StreamLightService.log,
     // replacing the last copy. The service cannot write here, and its folder is readable but not
@@ -51,14 +47,9 @@ public:
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void openLogFolder();
-    Q_INVOKABLE void openCoverFolder();
 
     // Each returns the sentence to show under its button: what was done, or why not.
     Q_INVOKABLE QString clearLogs();
-    Q_INVOKABLE QString clearCoverCache();
-    // customDir: a local path or a file:// URL straight from FolderDialog; used only for
-    // the custom choice.
-    Q_INVOKABLE QString setLogDirChoice(int choice, const QString& customDir = QString());
 
 signals:
     void changed();

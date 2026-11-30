@@ -25,8 +25,6 @@ static AppOverride readOverrideGroup(const QSettings& s)
     if (s.contains("codec"))       { ov.hasCodec = true;       ov.videoCodecConfig = s.value("codec").toInt(); }
     if (s.contains("framepacing")) { ov.hasFramePacing = true; ov.framePacingMode = s.value("framepacing").toInt(); }
     if (s.contains("audio"))       { ov.hasAudio = true;       ov.audioConfig = s.value("audio").toInt(); }
-    if (s.contains("matchlink"))   { ov.hasMatchLink = true;   ov.matchLinkSpeed = s.value("matchlink").toBool(); }
-    if (s.contains("waitgame"))      { ov.hasWaitForGame = true; ov.waitForGame = s.value("waitgame").toBool(); }
     if (s.contains("displaymode"))   { ov.hasDisplayMode = true; ov.windowMode = s.value("displaymode").toInt(); }
     if (s.contains("vsync"))         { ov.hasVsync = true;       ov.enableVsync = s.value("vsync").toBool(); }
     if (s.contains("fractionalvsync")) { ov.hasFractionalVsync = true; ov.fractionalVsync = s.value("fractionalvsync").toBool(); }
@@ -49,8 +47,6 @@ static void writeOverrideGroup(QSettings& s, const AppOverride& ov)
     if (ov.hasCodec)       s.setValue("codec", ov.videoCodecConfig);
     if (ov.hasFramePacing) s.setValue("framepacing", ov.framePacingMode);
     if (ov.hasAudio)       s.setValue("audio", ov.audioConfig);
-    if (ov.hasMatchLink)   s.setValue("matchlink", ov.matchLinkSpeed);
-    if (ov.hasWaitForGame) s.setValue("waitgame", ov.waitForGame);
     if (ov.hasDisplayMode) s.setValue("displaymode", ov.windowMode);
     if (ov.hasVsync)       s.setValue("vsync", ov.enableVsync);
     if (ov.hasFractionalVsync) s.setValue("fractionalvsync", ov.fractionalVsync);
@@ -71,8 +67,6 @@ QVariantMap appOverrideToMap(const AppOverride& ov)
     if (ov.hasCodec)       m["codec"] = ov.videoCodecConfig;
     if (ov.hasFramePacing) m["framepacing"] = ov.framePacingMode;
     if (ov.hasAudio)       m["audio"] = ov.audioConfig;
-    if (ov.hasMatchLink)   m["matchlink"] = ov.matchLinkSpeed;
-    if (ov.hasWaitForGame) m["waitgame"] = ov.waitForGame;
     if (ov.hasDisplayMode) m["displaymode"] = ov.windowMode;
     if (ov.hasVsync)       m["vsync"] = ov.enableVsync;
     if (ov.hasFractionalVsync) m["fractionalvsync"] = ov.fractionalVsync;
@@ -102,8 +96,6 @@ AppOverride appOverrideFromMap(const QVariantMap& m)
     if (m.contains("codec"))       { ov.hasCodec = true;       ov.videoCodecConfig = m.value("codec").toInt(); }
     if (m.contains("framepacing")) { ov.hasFramePacing = true; ov.framePacingMode = m.value("framepacing").toInt(); }
     if (m.contains("audio"))       { ov.hasAudio = true;       ov.audioConfig = m.value("audio").toInt(); }
-    if (m.contains("matchlink"))   { ov.hasMatchLink = true;   ov.matchLinkSpeed = m.value("matchlink").toBool(); }
-    if (m.contains("waitgame"))      { ov.hasWaitForGame = true; ov.waitForGame = m.value("waitgame").toBool(); }
     if (m.contains("displaymode"))   { ov.hasDisplayMode = true; ov.windowMode = m.value("displaymode").toInt(); }
     if (m.contains("vsync"))         { ov.hasVsync = true;       ov.enableVsync = m.value("vsync").toBool(); }
     if (m.contains("fractionalvsync")) { ov.hasFractionalVsync = true; ov.fractionalVsync = m.value("fractionalvsync").toBool(); }
@@ -144,8 +136,6 @@ QVariantMap inheritedValueLabels(const StreamingPreferences* p)
 
     m.insert(QStringLiteral("hdr"),          p->enableHdr ? on : off);
     m.insert(QStringLiteral("yuv444"),       p->enableYUV444 ? on : off);
-    m.insert(QStringLiteral("matchlink"),    p->matchHostLinkSpeed ? on : off);
-    m.insert(QStringLiteral("waitgame"),     p->waitForGameOnScreen ? on : off);
     m.insert(QStringLiteral("vsync"),        p->enableVsync ? on : off);
     m.insert(QStringLiteral("framepacing"),
              p->framePacingMode == StreamingPreferences::FP_ON ? on : off);
@@ -250,8 +240,6 @@ void applyAppOverride(StreamingPreferences* p, const AppOverride& ov)
         p->framePacingMode = (StreamingPreferences::FramePacingMode)stored;
     }
     if (ov.hasAudio)       p->audioConfig = (StreamingPreferences::AudioConfig)ov.audioConfig;
-    if (ov.hasMatchLink)   p->matchHostLinkSpeed = ov.matchLinkSpeed;
-    if (ov.hasWaitForGame) p->waitForGameOnScreen = ov.waitForGame;
     // No migration to do here, unlike frame pacing above: this key is new in 5.2.1 and
     // deliberately does not read the `refreshrate` one that 5.1.0 - 5.1.3 profiles could
     // hold. That was a four-value enum for a setting that no longer exists, and Session

@@ -1273,30 +1273,6 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
 
     codecString = videoCodecName(m_VideoFormat);
 
-    // The host block is resolved first because the two section headings only earn
-    // their place as a pair: with no host section there is nothing to tell apart.
-    HostMetrics hostMetrics{};
-    bool showHostSection = false;
-    if (WANT(OI_HOST_METRICS)) {
-        Session* s = Session::get();
-        if (s != nullptr) {
-            hostMetrics = s->getHostMetrics();
-            showHostSection = (hostMetrics.gpu >= 0 || hostMetrics.gpuEnc >= 0 ||
-                               hostMetrics.gpuTemp >= 0 || hostMetrics.vramUsed >= 0 ||
-                               hostMetrics.cpu >= 0 || hostMetrics.netTx >= 0);
-        }
-    }
-
-    if (showHostSection) {
-        ret = snprintf(&output[offset], length - offset,
-                       "--- This computer ---\n");
-        if (ret < 0 || ret >= length - offset) {
-            SDL_assert(false);
-            return;
-        }
-        offset += ret;
-    }
-
     if (stats.receivedFps > 0) {
         // PyroWave (6.4.0) decodes without an FFmpeg context, so its size comes from the
         // stream parameters instead.
@@ -1647,50 +1623,6 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
         }
     }
 
-    // Real-time host metrics from StreamTweak (via the STATS TCP command). Resolved
-    // at the top of this function, and drawn only when something answered — an
-    // empty "Host Metrics" heading would tell the user their host is broken when
-    // the truth is that StreamTweak is not running.
-    if (showHostSection) {
-        // Format each field: numeric value when available, "N/A" otherwise.
-        char gpuStr[8], encStr[8], tempStr[8], cpuStr[8], netStr[8];
-#define FMT(buf, v) \
-    if ((v) >= 0) snprintf(buf, sizeof(buf), "%d", (v)); \
-    else          snprintf(buf, sizeof(buf), "N/A")
-
-        FMT(gpuStr,  hostMetrics.gpu);
-        FMT(encStr,  hostMetrics.gpuEnc);
-        FMT(tempStr, hostMetrics.gpuTemp);
-        FMT(cpuStr,  hostMetrics.cpu);
-        FMT(netStr,  hostMetrics.netTx);
-#undef FMT
-
-        // With PyroWave (6.4.0) the host encodes on the GPU's shaders and NVENC sits idle:
-        // its 0% is true but reads like a fault, and the encoding is already inside GPU.
-        char encField[24];
-        if (m_PyroWaveActive) snprintf(encField, sizeof(encField), "n/a (PyroWave)");
-        else                  snprintf(encField, sizeof(encField), "%s%%", encStr);
-
-        char vramStr[24];
-        if (hostMetrics.vramUsed >= 0 && hostMetrics.vramTotal >= 0)
-            snprintf(vramStr, sizeof(vramStr), "%d / %d MB", hostMetrics.vramUsed, hostMetrics.vramTotal);
-        else if (hostMetrics.vramUsed >= 0)
-            snprintf(vramStr, sizeof(vramStr), "%d MB", hostMetrics.vramUsed);
-        else
-            snprintf(vramStr, sizeof(vramStr), "N/A");
-
-        // These are the last sample the host sent, not the session: the heading says so
-        // rather than let them pass for averages.
-        ret = snprintf(&output[offset], length - offset,
-                       "%sGPU: %s%% | Enc: %s | Temp: %sC | VRAM: %s\n"
-                       "CPU: %s%% | Net TX: %s Mbps\n",
-                       "--- Host (last sample) ---\n",
-                       gpuStr, encField, tempStr, vramStr, cpuStr, netStr);
-
-        if (ret > 0 && ret < length - offset)
-            offset += ret;
-    }
-
 #undef WANT
 }
 
@@ -1929,19 +1861,6 @@ void FFmpegVideoDecoder::buildOverlayBar(VIDEO_STATS& stats, Overlay::OverlayBar
         }
         add({ part(12, "VRR", vrr, pct ? "%" : "", warn.vrr) });
     }
-    if (WANT(OI_HOST_METRICS)) {
-        Session* s = Session::get();
-        if (s != nullptr) {
-            const HostMetrics hostMetrics = s->getHostMetrics();
-            // Drawn only when the host answered, as in the card: an empty reading would say
-            // the host is broken when StreamTweak is simply not running.
-            if (hostMetrics.gpu >= 0 || hostMetrics.cpu >= 0) {
-                add({ part(13, "GPU", hostMetrics.gpu >= 0 ? QString::number(hostMetrics.gpu) : na, hostMetrics.gpu >= 0 ? "%" : ""),
-                      part(14, "CPU", hostMetrics.cpu >= 0 ? QString::number(hostMetrics.cpu) : na, hostMetrics.cpu >= 0 ? "%" : "") });
-            }
-        }
-    }
-
 #undef WANT
 }
 
@@ -1963,8 +1882,6 @@ void FFmpegVideoDecoder::buildOverlayCard(VIDEO_STATS& stats, Overlay::OverlayCa
     const QString na = QStringLiteral("N/A");
     const bool haveStream = stats.receivedFps > 0 && (m_VideoDecoderCtx != nullptr || m_PyroWaveActive);
     const bool haveFrames = stats.renderedFrames != 0;
-
-    Session* session = Session::get();
 
     Overlay::OverlayCardSection stream { QStringLiteral("Stream"), {} };
     Overlay::OverlayCardSection network { QStringLiteral("Network"), {} };
@@ -2047,29 +1964,6 @@ void FFmpegVideoDecoder::buildOverlayCard(VIDEO_STATS& stats, Overlay::OverlayCa
               + QStringLiteral(" · max ") + num((double)stats.maxHostProcessingLatency / 10, 1, "")
             : na, warn.hostLatency);
     }
-    if (WANT(OI_HOST_METRICS) && session != nullptr) {
-        const HostMetrics hm = session->getHostMetrics();
-        // Only when the host answered: an empty block would say the host is broken when
-        // StreamTweak is simply not running.
-        if (hm.gpu >= 0 || hm.gpuEnc >= 0 || hm.gpuTemp >= 0 || hm.vramUsed >= 0 || hm.cpu >= 0 || hm.netTx >= 0) {
-            host.title = QStringLiteral("Host");
-            auto pctOrNa = [&na](int v) { return v >= 0 ? QStringLiteral("%1 %").arg(v) : na; };
-            row(host, QStringLiteral("GPU"), pctOrNa(hm.gpu));
-            // With PyroWave the host encodes on the GPU's shaders and NVENC sits idle (6.4.0).
-            row(host, QStringLiteral("Encoder"), m_PyroWaveActive ? QStringLiteral("n/a · PyroWave") : pctOrNa(hm.gpuEnc));
-            if (hm.gpuTemp >= 0) {
-                row(host, QStringLiteral("GPU temp"), QStringLiteral("%1 °C").arg(hm.gpuTemp));
-            }
-            if (hm.vramUsed >= 0) {
-                row(host, QStringLiteral("VRAM"), hm.vramTotal >= 0
-                    ? QString::number(hm.vramUsed / 1024.0, 'f', 1) + QStringLiteral(" / ") + QString::number(hm.vramTotal / 1024.0, 'f', 1) + QStringLiteral(" GB")
-                    : QString::number(hm.vramUsed / 1024.0, 'f', 1) + QStringLiteral(" GB"));
-            }
-            row(host, QStringLiteral("CPU"), pctOrNa(hm.cpu));
-            row(host, QStringLiteral("Net TX"), hm.netTx >= 0 ? QStringLiteral("%1 Mbps").arg(hm.netTx) : na);
-        }
-    }
-
     for (const Overlay::OverlayCardSection* s : { &stream, &network, &device, &host }) {
         if (!s->rows.isEmpty()) {
             card.sections.append(*s);
@@ -3831,43 +3725,6 @@ void FFmpegVideoDecoder::renderFrameOnMainThread()
     m_Pacer->renderOnMainThread();
 }
 
-TelemetryWindowStats FFmpegVideoDecoder::getLastWindowStats() const
-{
-    TelemetryWindowStats out = {};
-
-    SDL_AtomicLock(&m_LastWndLock);
-    VIDEO_STATS snap = m_LastWndVideoStats;
-    SDL_AtomicUnlock(&m_LastWndLock);
-
-    // Stamped when the window closed — never divide by the time since its start from here.
-    out.fpsAvg     = snap.totalFrames > 0 ? snap.totalFps : 0.0;
-    out.drops      = (int)(snap.networkDroppedFrames + snap.pacerDroppedFrames);
-    out.decodeAvgMs = snap.decodedFrames > 0
-        ? (float)(snap.totalDecodeTimeUs / 1000.0) / snap.decodedFrames
-        : 0.0f;
-    out.bitrateMbps = (float)m_BwTracker.GetAverageMbps();
-
-    // Host frame-processing latency (capture+encode). The host embeds this in each
-    // video frame header (deci-ms); we report it in ms. 0 when the host sent no
-    // timestamps for the window (e.g. an older host that doesn't populate it).
-    if (snap.framesWithHostProcessingLatency > 0) {
-        out.hostLatencyAvgMs = (float)snap.totalHostProcessingLatency / 10.0f
-                               / snap.framesWithHostProcessingLatency;
-        out.hostLatencyMaxMs = (float)snap.maxHostProcessingLatency / 10.0f;
-    }
-
-    // lastRtt in the stored window snapshot is always 0 (LiGetEstimatedRttInfo is
-    // only called on the dst of addVideoStats, never written into m_ActiveWndVideoStats
-    // itself). Read it directly from Limelight at sample time instead.
-    uint32_t rtt = 0, rttVariance = 0;
-    if (LiGetEstimatedRttInfo(&rtt, &rttVariance)) {
-        out.rttAvgMs  = (int)rtt;
-        out.jitterMs  = (int)rttVariance;
-    }
-
-    return out;
-}
-
 CodecTestWindow FFmpegVideoDecoder::getCodecTestWindow() const
 {
     SDL_AtomicLock(&m_LastWndLock);
@@ -3889,44 +3746,5 @@ CodecTestWindow FFmpegVideoDecoder::getCodecTestWindow() const
     w.hostLatencyFrames = snap.framesWithHostProcessingLatency;
     w.hostLatencyTotal = snap.totalHostProcessingLatency;
     return w;
-}
-
-PlaytimeSessionStats FFmpegVideoDecoder::getSessionStats() const
-{
-    PlaytimeSessionStats out;
-
-    const VIDEO_STATS& s = m_GlobalVideoStats;
-
-    // renderedFps, not totalFps: what reached the screen is what you watched. addVideoStats()
-    // recomputes it against the global measurement start every time a window is folded in,
-    // so by here it is already the average over the whole session.
-    if (s.renderedFrames > 0)
-        out.fpsAvg = (float)s.renderedFps;
-
-    // Two drop rates against two different denominators, exactly as the overlay prints them:
-    // network drops are frames that never arrived, out of everything the host sent; pacer
-    // drops are frames that arrived and were thrown away to hold the cadence, out of what was
-    // decoded. Dividing both by the same total would misstate one of them.
-    if (s.totalFrames > 0)
-        out.dropsPct = (float)s.networkDroppedFrames / s.totalFrames * 100.0f;
-    if (s.decodedFrames > 0)
-        out.jitterDropsPct = (float)s.pacerDroppedFrames / s.decodedFrames * 100.0f;
-
-    if (s.decodedFrames > 0)
-        out.decodeMs = (float)(s.totalDecodeTimeUs / 1000.0) / s.decodedFrames;
-
-    if (s.framesWithHostProcessingLatency > 0) {
-        out.hostLatencyMs = (float)s.totalHostProcessingLatency / 10.0f
-                            / s.framesWithHostProcessingLatency;
-    }
-
-    // ⚠️ Left at -1 when the host never sent one. Zero would read as "no latency at all",
-    // which is a claim, where -1 is the absence of a measurement and prints as a dash.
-    if (s.lastRtt > 0)
-        out.rttMs = (float)s.lastRtt;
-
-    out.bitrateMbps = (float)m_BwTracker.GetAverageMbps();
-
-    return out;
 }
 

@@ -2,7 +2,6 @@
 #include <QNetworkInterface>
 #include <QSysInfo>
 #include "session.h"
-#include "settings/playtime.h"
 #include "settings/streamingpreferences.h"
 #include "streaming/streamutils.h"
 #include "backend/nvhttp.h"
@@ -752,12 +751,6 @@ QString Session::hostName() const
     return m_Computer ? m_Computer->name : QString();
 }
 
-int Session::slowLaunchAfterMs() const
-{
-    const QString uuid = m_Computer ? m_Computer->uuid : QString();
-    return static_cast<int>(PlaytimeManager::get()->slowLaunchAfterMs(uuid, m_App.name));
-}
-
 QStringList Session::streamBadges() const
 {
     // The Home card's wording (HostStage._resLabel/_codecLabel), so a host reads the same on
@@ -810,116 +803,12 @@ Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *prefere
 {
     {
         QReadLocker lock(&computer->lock);
-        m_StreamTweakEnabled = computer->streamTweakEnabled;
-        // 6.3.0: rejoining what is already running, not launching it — see m_RejoinsRunningApp.
-        m_RejoinsRunningApp = computer->currentGameId != 0 && computer->currentGameId == app.id;
-        // 8.4.0: GAMES or APPS as the host page shows it — the user's move first, except for the
-        // host controls, which never leave APPS (AppModel::isApp()).
-        m_IsAppEntry = isAppsCategory(app);
-        if (!isHostControlEntry(app)) {
-            const auto moved = PlaytimeManager::get()->categoryOverridesOn(computer->uuid);
-            auto it = moved.constFind(normaliseGameName(app.name));
-            if (it != moved.constEnd()) m_IsAppEntry = *it;
-        }
         // 8.3.0: the name on the overlay card's chip, taken once here under the computer's lock.
         // The card is built on the decoder thread every second, and reading the name there
         // would race the polling thread that can rewrite it.
         m_OverlayManager.setHostName(computer->name);
     }
 
-    // The StreamTweak host-metrics poller. Owned by this Session (parent = this). Polling fails
-    // gracefully if StreamTweak is not reachable — all metrics stay at -1.
-    //
-    // ⚠️ Created here, started once the connection is up (next to the telemetry sampler) and
-    // stopped when exec() is done (6.3.1). It used to start here and never stop, and this
-    // object outlives its stream by as long as the QML engine takes to collect it — see
-    // ~Session. So it polled STATS once a second, a new connection and an RSA signature each
-    // time, for sessions that never started (the one a quit-and-launch builds in advance),
-    // through the launch and long after the stream had ended, alongside the next session's own
-    // poller. Worse, the host's Stop stream is a one-shot handed to whoever asks STATS first,
-    // and it arrives here as SDL_QUIT: outside the stream loop the one reading SDL's queue is
-    // the GUI's gamepad navigation, which answers SDL_QUIT by quitting the whole app. That is
-    // also why the start waits for the connection: GUI navigation steps aside only then
-    // (StreamSegue.connectionStarted), and a Stop pressed during the launch stays on the host
-    // until the first poll of the stream, which ends the stream rather than StreamLight.
-    //
-    // Not created at all when the integration is off for this host: it would otherwise poll
-    // a port nobody is listening on once a second for the whole session. The overlay's host
-    // section already hides itself when every field reads -1, so nothing downstream needs to
-    // know the poller is absent.
-    if (m_StreamTweakEnabled) {
-        m_HostMetricsPoller = new HostMetricsPoller(computer->activeAddress.address(), this);
-
-        // If StreamTweak sends a stop signal via the STATS response, terminate the session
-        // gracefully. We must NOT call interrupt() here because it forcibly aborts ENet via
-        // LiInterruptConnection() before SDL_QUIT, which on an established session leaves the
-        // host without a BYE and corrupts teardown (observed on ROG Ally / AMD: hard hang in
-        // the renderer / WASAPI release path requiring power-cycle). requestGracefulStop()
-        // skips LiInterruptConnection() and only pushes SDL_QUIT, letting the SDL event loop
-        // perform a clean LiStopConnection() — the same path used by the local stop hotkey.
-        connect(m_HostMetricsPoller, &HostMetricsPoller::stopRequested,
-                this,                &Session::requestGracefulStop);
-    }
-
-    // Session telemetry sampler: sends one sample of client stats to StreamTweak every second.
-    // start() is called later in exec() once the stream is running (after LiStartConnection).
-    m_TelemetrySampler = new SessionTelemetrySampler(this);
-
-    // Play time. Created here, with the sampler, because both own a QTimer and both need it
-    // to belong to the Qt main thread — the connection completes on
-    // AsyncConnectionStartThread, and a QTimer created there would never fire.
-    m_PlaytimeFlushTimer = new QTimer(this);
-    m_PlaytimeFlushTimer->setInterval(PlaytimeManager::kMinSessionSeconds * 1000);
-    m_PlaytimeFlushTimer->setSingleShot(false);
-    connect(m_PlaytimeFlushTimer, &QTimer::timeout, this, &Session::flushPlaytime);
-}
-
-void Session::flushPlaytime()
-{
-    if (!m_PlaytimeTracking || !m_PlaytimeTimer.isValid())
-        return;
-
-    const qint64 elapsed = m_PlaytimeTimer.elapsed() / 1000;
-    const qint64 unbanked = elapsed - m_PlaytimeFlushedSecs;
-    if (unbanked <= 0)
-        return;
-
-    PlaytimeManager::get()->addSeconds(m_Computer->uuid, m_App.name, m_App.id, unbanked);
-    m_PlaytimeFlushedSecs = elapsed;
-}
-
-void Session::endPlaytime()
-{
-    if (!m_PlaytimeTracking)
-        return;
-
-    // Stop first: the record below is written once, and a flush landing between the two
-    // would bank the same seconds twice.
-    m_PlaytimeTracking = false;
-    if (m_PlaytimeFlushTimer)
-        m_PlaytimeFlushTimer->stop();
-
-    const qint64 elapsed = m_PlaytimeTimer.isValid() ? m_PlaytimeTimer.elapsed() / 1000 : 0;
-    const qint64 unbanked = qMax<qint64>(0, elapsed - m_PlaytimeFlushedSecs);
-
-    // How the session went, read off the decoder while it is still alive. An empty set of
-    // stats — every field at -1 — is what a session that never rendered a frame leaves
-    // behind, and the panel prints dashes for it rather than zeroes.
-    PlaytimeSessionStats stats;
-    SDL_LockMutex(m_DecoderLock);
-    if (m_VideoDecoder) {
-        auto* ffDec = dynamic_cast<FFmpegVideoDecoder*>(m_VideoDecoder);
-        if (ffDec)
-            stats = ffDec->getSessionStats();
-    }
-    SDL_UnlockMutex(m_DecoderLock);
-    stats.targetFps = m_StreamConfig.fps;
-
-    // Only the tail goes towards the total — the flushes already took the rest — while the
-    // full length is what decides "last played" and what gets stored as the session's
-    // duration.
-    PlaytimeManager::get()->endSession(m_Computer->uuid, m_App.name, m_App.id,
-                                       unbanked, elapsed, stats);
 }
 
 Session::~Session()
@@ -1483,7 +1372,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
 void Session::applyCodecTest()
 {
     m_CodecTestOn = false;
-    if (m_Preferences->videoCodecConfig != StreamingPreferences::VCC_AUTO || m_UnlockMode ||
+    if (m_Preferences->videoCodecConfig != StreamingPreferences::VCC_AUTO ||
         m_SupportedVideoFormats.isEmpty()) {
         return;
     }
@@ -1991,8 +1880,8 @@ private:
         // the dialog. If the question ever comes back, log which side fired rather than
         // reasoning about it.
 
-        // 7.0.2: read by the launch screen in sessionFinished(), to ask StreamTweak afterwards
-        // whether the game really went (Session::endedWithQuit()).
+        // 7.0.2: read by the launch screen in sessionFinished(), which says so when the host
+        // accepted the Quit but the app is still running there (Session::endedWithQuit()).
         m_Session->m_EndedWithQuit = shouldQuit;
 
         // Notify the UI
@@ -2364,13 +2253,6 @@ void Session::revealStreamWindow(bool onDemand)
         m_RevealOnDemand = true;
     }
 
-    if (m_UnlockMode) {
-        // The user was explicit: during an unlock they must never see the session behind the
-        // pad. Guarded here rather than only at the call sites so a path added later cannot
-        // uncover a logon screen by accident.
-        return;
-    }
-
     // Recorded rather than acted on: this runs from a Qt callback, which on Windows is
     // reached from inside SDL's own message pump. Showing the window from there would call
     // back into SDL while it is dispatching, so the SDL loop is asked to do it instead — and
@@ -2392,45 +2274,25 @@ void Session::revealWindowNow()
     }
 
     // Nothing has arrived to show yet. The request stays recorded and the first decode unit
-    // pushes the event again, so the reveal happens on whichever comes last: the host saying
-    // the game is on screen, or the picture actually turning up. Deliberately not applied to a
-    // reveal the user asked for — B means "show me now", including when there is nothing.
+    // pushes the event again, so the reveal happens when the picture actually turns up.
+    // Deliberately not applied to a reveal the user asked for — B means "show me now",
+    // including when there is nothing.
     if (m_FirstFrameSeen.loadAcquire() == 0 && !m_RevealOnDemand) {
         return;
     }
 
     m_WindowRevealed = true;
 
-    // Whatever brought us here — the gate finishing, or the user pressing B — there is nothing
-    // left to decide, so the asking stops. Without this a manual reveal left the gate polling
-    // the host for as long as the launch had to run (22 s on 29/07) and the curtain ticking
-    // once a second into a window nobody could see. stop() is deliberately silent, so the
-    // curtain has to be told separately; both are on this thread, which is also the Qt one.
-    if (m_LaunchGate != nullptr) {
-        m_LaunchGate->stop();
-    }
-    m_Curtain.finish();
-
     /*
-     * ⚠️ Only for a window that was actually held back. On the default path the window was
-     * created visible and at its final size, so there is nothing here to show and nothing to
-     * resize — and showing and raising it anyway meant grabbing focus at the first decoded
-     * frame, which upstream never does on that path.
+     * The window was created visible and at its final size, so there is nothing here to show
+     * and nothing to resize — and showing and raising it anyway would grab focus at the first
+     * decoded frame, which upstream never does.
      *
-     * On the path that does hold it back, showing it is what applies the full-screen mode
-     * recorded at creation time, which resizes the window; the resulting
-     * SDL_WINDOWEVENT_SIZE_CHANGED is handled by the renderer as a swapchain resize, not a
-     * recreation, so the picture already flowing stays flowing.
-     *
-     * ⚠️ The rest of this function is NOT conditional, and must not become so: it is also
-     * what tells the GUI the stream is up. streamWindowRevealed() is what makes StreamSegue
-     * pop and what calls window.hideForStream() — so an early return here would leave the
-     * launch screen and the Qt window standing behind the stream on every launch.
+     * ⚠️ The rest of this function must stay unconditional: it is also what tells the GUI the
+     * stream is up. streamWindowRevealed() is what makes StreamSegue pop and what calls
+     * window.hideForStream() — so an early return here would leave the launch screen and the
+     * Qt window standing behind the stream on every launch.
      */
-    if (m_UnlockMode || waitsForGame()) {
-        SDL_ShowWindow(m_Window);
-        SDL_RaiseWindow(m_Window);
-    }
 
     // Reported after the fact, not before: whether the window came up full screen is the
     // one thing about this that can silently be wrong, and "the mode was applied on show"
@@ -2441,11 +2303,9 @@ void Session::revealWindowNow()
                 "Stream window revealed: %dx%d, fullscreen=%d",
                 w, h, (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_FULLSCREEN_DESKTOP) ? 1 : 0);
 
-    // Input was left alone while nobody could see the window: capturing the mouse would have
-    // hidden the cursor over the curtain, and the keyboard grab refuses a window without
-    // focus anyway. Now that it is on screen, both are due — and input starts reaching the
-    // host again, with the user's own background-gamepad preference back in force.
-    m_InputHandler->setStreamWindowHidden(false);
+    // Input was left alone until the picture arrived: capturing the mouse would have hidden
+    // the cursor over the curtain, and the keyboard grab refuses a window without focus
+    // anyway. Now that it is on screen, both are due.
     updatePointerEdgeBand();
 
     if (m_CaptureOnReveal) {
@@ -2474,22 +2334,6 @@ void Session::notifyMouseEmulationMode(bool enabled)
     else {
         m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, false);
     }
-}
-
-void Session::showClipboardNotice(const QString& text)
-{
-    // The corner is shared: never over gamepad mouse mode or a connection warning.
-    if (m_MouseEmulationRefCount > 0 || m_OverlayManager.isOverlayEnabled(Overlay::OverlayStatusUpdate))
-        return;
-
-    m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate, text.toUtf8().constData());
-    m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);
-    m_ClipboardNoticeShown = true;
-    QTimer::singleShot(3000, this, [this]() {
-        // Only if nothing has taken the corner since: a warning that arrived meanwhile stays.
-        if (m_ClipboardNoticeShown.exchange(false))
-            m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, false);
-    });
 }
 
 void Session::showTimedNotice(const QString& text)
@@ -2741,140 +2585,11 @@ bool Session::startConnectionAsync()
 
     emit connectionStarted();
 
-    // Without the wait for the game this is the end of the launch, and the curtain's two
-    // segments are both done; with it the host's watcher has the rest. Same thread rule as above.
-    {
-        const bool waits = waitsForGame();
-        QMetaObject::invokeMethod(&m_Curtain, [this, waits]() {
-            m_Curtain.onStreamStarted(waits);
-        }, Qt::QueuedConnection);
-    }
-
-    // Start asking the host how the launch is going. This is the earliest useful moment:
-    // LiStartConnection has returned, so the server has already run the app's command and
-    // its log line — the one the host watches for — is a beat behind us at most.
-    //
-    // Same thread rule as the sampler below: we are on AsyncConnectionStartThread here, and
-    // the gate owns a QTimer that must live on the main thread.
-    //
-    // Not in unlock mode: the gate exists to reveal the window once the game is on screen,
-    // and revealing is the one thing that must never happen here. It would also answer
-    // "not_applicable" for the Desktop app we launch, which finishes the gate immediately.
-    //
-    // And only when the user asked to wait. Off by default: StreamLight then behaves as it
-    // always did, and the window appears on the first frame. Left on for a title that opens its
-    // own launcher the gate would run to its ninety-second cap with the launcher sitting on
-    // screen unseen, which is why the wait is overridable per game as well.
-    //
-    // And only when this host's integration is on: GAMESTATE is a StreamTweak verb, so with
-    // it off the gate would count five empty replies and reveal anyway. Skipping it outright
-    // means the window appears on the first frame, which is what the user gets on any host
-    // without StreamTweak. Both this and the reveal below go through waitsForGame() so they
-    // cannot disagree — see the note on it.
-    if (!m_UnlockMode && waitsForGame()) {
-        QString hostAddr = m_Computer->activeAddress.address();
-        QMetaObject::invokeMethod(this, [this, hostAddr]() {
-            if (m_LaunchGate == nullptr) {
-                m_LaunchGate = new LaunchGate(this);
-                connect(m_LaunchGate, &LaunchGate::phaseChanged, this,
-                        [this](LaunchPhase p, QString fg, qint64 ms) {
-                            if (p == LaunchPhase::Ready)
-                                m_GateReadyMs = ms;
-                            m_Curtain.onLaunchPhase(static_cast<int>(p), fg, ms);
-                            emit launchPhaseChanged(static_cast<int>(p), fg, ms);
-                        });
-                connect(m_LaunchGate, &LaunchGate::finished, this,
-                        [this](LaunchPhase p) {
-                            // 7.0.2: a launch that reached the game teaches the launch screen
-                            // how long this one takes. Only Ready counts — a timeout, a game
-                            // that needs attention or a host that never answered says nothing
-                            // about how long the game normally takes.
-                            if (p == LaunchPhase::Ready && m_GateReadyMs > 0)
-                                PlaytimeManager::get()->recordLaunchTime(m_Computer->uuid, m_App.name, m_GateReadyMs);
-                            m_Curtain.finish();
-                            // The window has been waiting behind the curtain for this. It
-                            // goes up first and the curtain comes down after it, in that
-                            // order, so the desktop is never uncovered in between.
-                            revealStreamWindow();
-                            emit launchGateFinished(static_cast<int>(p));
-                        });
-            }
-            m_LaunchGate->start(hostAddr);
-        }, Qt::QueuedConnection);
-    }
-
-    // The host-metrics poller starts here, and only now — see the note where it is created.
-    // Queued for the thread rule above, and after connectionStarted, which is queued to the
-    // same thread first: GUI navigation has stepped aside by the time the first STATS goes out.
-    // A stream already over when this runs gets no poller at all (exec() has stopped it).
-    if (m_HostMetricsPoller) {
-        QMetaObject::invokeMethod(this, [this]() {
-            if (!m_EventLoopDone)
-                m_HostMetricsPoller->start();
-        }, Qt::QueuedConnection);
-    }
-
-    // Queue start() on the main Qt thread (where the sampler and its QTimers
-    // were created). Direct call here would be on AsyncConnectionStartThread,
-    // violating QTimer thread affinity and causing timers to never fire.
-    //
-    // Skipped in unlock mode: there is nothing here worth recording, and leaving the sampler
-    // silent means the host has no telemetry to suppress on its side either — including the
-    // client-heartbeat watchdog, which only arms once SESSIONDATA has been seen.
-    // Also skipped when this host's integration is off. ⚠️ What that costs is narrower than it
-    // looks, and the narrower version is the one to state: the host still records the session
-    // itself — the row, its duration and the games come from its own reading of the streaming
-    // server's log, not from here. What it loses is everything measured on this side: the
-    // quality grade, the client charts, and the host-metric series too, since those are
-    // sampled once per batch as this feed arrives.
-    if (m_TelemetrySampler && !m_UnlockMode && m_StreamTweakEnabled) {
-        QString hostAddr = m_Computer->activeAddress.address();
-        int fps = m_StreamConfig.fps;
-        int bitrateKbps = m_StreamConfig.bitrate;
-        QMetaObject::invokeMethod(m_TelemetrySampler, [this, hostAddr, fps, bitrateKbps]() {
-            // The clipboard's guard, below, which this one lacked (6.3.1): a stream over before
-            // this ran has already had flushAndStop(), and a timer started now would sample
-            // whatever session is current — the next one — and file it under this host.
-            if (m_EventLoopDone)
-                return;
-            m_TelemetrySampler->start(hostAddr, fps, bitrateKbps);
-        }, Qt::QueuedConnection);
-    }
-
-    // The shared clipboard (6.3.0, §79): off unless turned on in Settings → StreamTweak, and
-    // never for the PIN unlock, which is plumbing rather than a session. Created on the main
-    // thread for the same reason as the sampler above — it owns a QTimer and a window. It
-    // rides on the metrics poller, whose STATS carry the host's clipboard sequence number.
-    if (!m_UnlockMode && m_StreamTweakEnabled && m_HostMetricsPoller && m_Preferences->clipboardSync) {
-        QString hostAddr = m_Computer->activeAddress.address();
-        QMetaObject::invokeMethod(this, [this, hostAddr]() {
-            // A stream quit before this ran must not open a clipboard session after finish().
-            if (m_EventLoopDone)
-                return;
-            m_ClipboardSync = new ClipboardSync(hostAddr, this);
-            connect(m_HostMetricsPoller, &HostMetricsPoller::hostClipboardSeq,
-                    m_ClipboardSync, &ClipboardSync::onHostClipboardSeq);
-            connect(m_ClipboardSync, &ClipboardSync::notice, this, &Session::showClipboardNotice);
-            m_ClipboardSync->start();
-        }, Qt::QueuedConnection);
-    }
-
-    // The play-time clock starts here too — same moment, deliberately different conditions.
-    //
-    // ⚠️ NOT gated on m_StreamTweakEnabled, unlike everything above: the hours are the
-    // client's own record and belong to a plain Sunshine host as much as to a StreamTweak
-    // one. It is gated on unlock mode, which is a session in every mechanical sense but was
-    // never you playing anything, and on the app being a game at all.
-    if (!m_UnlockMode && PlaytimeManager::isTracked(m_App.name)) {
-        m_PlaytimeTracking = true;
-        m_PlaytimeFlushedSecs = 0;
-        m_PlaytimeTimer.start();
-        // Queued for the same reason as the sampler's start(): the timer belongs to the Qt
-        // main thread and we are not on it.
-        QMetaObject::invokeMethod(m_PlaytimeFlushTimer, [this]() {
-            m_PlaytimeFlushTimer->start();
-        }, Qt::QueuedConnection);
-    }
+    // This is the end of the launch: both of the curtain's segments are done. Queued, because
+    // we are on AsyncConnectionStartThread here and the curtain lives on the Qt thread.
+    QMetaObject::invokeMethod(&m_Curtain, [this]() {
+        m_Curtain.onStreamStarted();
+    }, Qt::QueuedConnection);
 
     return true;
 }
@@ -3019,7 +2734,6 @@ Session* Session::createRetrySession()
     // Without it a retried Desktop session asked for no display at all, and the host's resume
     // made a virtual display instead of showing its own screen (a two-GPU laptop host, 28/11/2026).
     session->m_PdVirtualDisplay = m_PdVirtualDisplay;
-    session->m_UnlockMode = m_UnlockMode;
     return session;
 }
 
@@ -3046,116 +2760,15 @@ void Session::requestReconfigure(int width, int height, int fps,
     interrupt();
 }
 
-void Session::beginLinkMatch()
+void Session::beginLaunch()
 {
-    if (m_UnlockMode) {
-        // There is nothing to match yet: nobody has logged in on the host, and renegotiating
-        // its adapter here would black out the link for a session that lasts as long as
-        // typing a PIN. The speed is matched afterwards, from the home screen.
-        //
-        // Reported as "finished, nothing changed" rather than skipped silently, because this
-        // signal is what releases the launch — the same answer a host that cannot switch
-        // would give, through the same path.
-        emit linkMatchFinished(false, QString());
-        return;
-    }
-
     // The curtain opens here, before anything else: this is the first moment the user has
-    // committed to a launch, and from now until the game is on screen there is always
+    // committed to a launch, and from now until the picture is on screen there is always
     // something to say.
-    m_Curtain.begin(m_App.name);
+    m_Curtain.begin();
 
-    // ⚠️ After the curtain, not before: the launch screen takes the game's name from it, so
-    // returning above this line would leave a nameless launch screen on every host whose
-    // integration is off — which is most of them by default.
-    if (!m_StreamTweakEnabled) {
-        // Nothing to ask this host. Reported through the same "finished, nothing changed"
-        // path as the unlock case, because that signal is what releases the launch.
-        emit linkMatchFinished(false, QString());
-        return;
-    }
-
-    // 5.9.0: nothing worth renegotiating the host's adapter for. Remote Input carries input
-    // only, and Terminate / Disconnect finish with a message instead of a stream — dropping the
-    // link for either would black out whatever else is streaming from that host.
-    switch (hostControlKind(m_App.id, m_App.uuid, m_App.name)) {
-    case HostControl::RemoteInput:
-    case HostControl::Terminate:
-    case HostControl::DisconnectMonitor:
-    case HostControl::DisconnectInput:
-        emit linkMatchFinished(false, QString());
-        return;
-    default:
-        break;
-    }
-
-    // One matcher per session; a resume builds a new Session and therefore a new matcher.
-    if (m_LinkMatcher == nullptr) {
-        m_LinkMatcher = new LinkMatcher(this);
-        connect(m_LinkMatcher, &LinkMatcher::stage, this, &Session::linkMatchStage);
-        connect(m_LinkMatcher, &LinkMatcher::finished, this, &Session::linkMatchFinished);
-        connect(m_LinkMatcher, &LinkMatcher::stage, &m_Curtain, &LaunchCurtain::onLinkStage);
-        connect(m_LinkMatcher, &LinkMatcher::finished, &m_Curtain, &LaunchCurtain::onLinkFinished);
-        // Each word from the matcher is progress, for the main window's limit.
-        connect(m_LinkMatcher, &LinkMatcher::stage, this, []() { reportStage(QStringLiteral("link")); });
-    }
-    reportStage(QStringLiteral("link"));
-    // m_Preferences, not the global singleton: it is the cascaded copy built by
-    // AppSettingsManager::buildPrefs, so a host profile can override the setting.
-    m_LinkMatcher->start(m_Computer, m_Preferences);
-}
-
-// ── Remote PIN unlock ────────────────────────────────────────────────────────────────
-
-void Session::unlockClick()
-{
-    LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
-    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
-}
-
-void Session::unlockDigit(int digit)
-{
-    if (digit < 0 || digit > 9) return;
-    if (m_UnlockPinLen >= MaxUnlockPinDigits) return;
-    m_UnlockPin[m_UnlockPinLen++] = static_cast<char>('0' + digit);
-}
-
-void Session::unlockBackspace()
-{
-    if (m_UnlockPinLen <= 0) return;
-    m_UnlockPin[--m_UnlockPinLen] = 0;
-}
-
-void Session::unlockClearPin()
-{
-    wipeUnlockPin();
-}
-
-void Session::unlockSubmitPin()
-{
-    // Sent as one burst: Windows Hello submits by itself the moment the PIN reaches its
-    // configured length, so a digit that arrives late is a digit that arrives after the
-    // attempt has already been judged.
-    for (int i = 0; i < m_UnlockPinLen; i++) {
-        // 0x8000 marks a Windows virtual-key code, the same convention keyboard.cpp uses.
-        // VK_0..VK_9 are 0x30..0x39, which is the digit's ASCII value.
-        short vk = static_cast<short>(0x8000 | static_cast<unsigned char>(m_UnlockPin[i]));
-        LiSendKeyboardEvent(vk, KEY_ACTION_DOWN, 0);
-        LiSendKeyboardEvent(vk, KEY_ACTION_UP, 0);
-    }
-
-    wipeUnlockPin();
-}
-
-void Session::wipeUnlockPin()
-{
-    // volatile so the compiler cannot decide that overwriting a buffer nobody reads again
-    // is dead code — which is exactly what it would conclude here.
-    volatile char* p = m_UnlockPin;
-    for (int i = 0; i < MaxUnlockPinDigits; i++) {
-        p[i] = 0;
-    }
-    m_UnlockPinLen = 0;
+    // Direct: StreamSegue connected to this before calling, and starts the connection from it.
+    emit launchReady();
 }
 
 void Session::copyToLocalClipboard(const QString& text)
@@ -3225,24 +2838,10 @@ void Session::cancelLaunch()
     interrupt();
 }
 
-void Session::requestGracefulStop()
-{
-    // Inject only SDL_QUIT — no LiInterruptConnection() here. This lets the SDL
-    // event loop drive an orderly LiStopConnection() with a protocol-level BYE
-    // to the host, identical to the local stop hotkey path. See the connect() in
-    // the Session ctor for the rationale.
-    SDL_Event event;
-    event.type = SDL_QUIT;
-    event.quit.timestamp = SDL_GetTicks();
-    SDL_PushEvent(&event);
-}
-
 void Session::exec()
 {
     // If the connection failed, clean up and abort the connection.
     if (!m_AsyncConnectionSuccess) {
-        if (m_HostMetricsPoller)
-            m_HostMetricsPoller->stop();   // see the note where it is created
         delete m_InputHandler;
         m_InputHandler = nullptr;
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
@@ -3251,13 +2850,12 @@ void Session::exec()
     }
 
     // 7.0.3: the interface sounds let the audio device go for the stream and take it back on
-    // every way out of this function. Not for an unlock: its PIN pad is the interface, and
-    // keeps its sounds.
+    // every way out of this function.
     struct UiSoundHold {
         bool on;
         explicit UiSoundHold(bool hold) : on(hold) { if (on) UiSound::get()->setStreaming(true); }
         ~UiSoundHold() { if (on) UiSound::get()->setStreaming(false); }
-    } uiSoundHold(!m_UnlockMode);
+    } uiSoundHold(true);
 
     // Relative mouse: a host that applies the movement 1:1 gets it as this computer moves its
     // own cursor (touchpad and mouse curves applied by the desktop); any other host gets it raw,
@@ -3298,41 +2896,11 @@ void Session::exec()
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
 
-    // We always want a resizable window with High DPI enabled.
-    //
-    // It is born hidden ONLY when something is actually going to hold it back: until the host
-    // says the game is on screen there is nothing here worth showing — the stream carries a
-    // desktop still reconfiguring itself — and the launch curtain in QML is already saying
-    // what is happening. Staying hidden means that curtain is the only one, so there is no
-    // second rendition of the same screen to keep in step with it across resolutions, DPI
-    // settings and scaling factors.
-    //
-    // ⚠️ THE CONDITION IS THE POINT, AND IT USED TO BE MISSING. This flag was set on every
-    // launch from 5.0.0 to 5.5.0, including the default path where nothing holds the window
-    // back — the wait is opt-in and off by default. So everyone paid for a feature almost
-    // nobody had switched on, and what they paid is not free:
-    //
-    //   born hidden -> SDL_SetWindowFullscreen only RECORDS the mode (see below)
-    //               -> the decoder is built immediately, on purpose, so frames flow
-    //               -> SDL_ShowWindow at the reveal applies the mode and RESIZES the window
-    //               -> the renderer takes that as a swapchain resize, mid-stream
-    //
-    // A swapchain resized while frames are already being presented is exactly what an
-    // overlay injector hooked into DXGI cannot survive, and StreamLight is the only client
-    // that does it — upstream Moonlight creates this window visible and at its final size.
-    // Reported by @Soladus on issue #11: freezes about a second into every stream, on two
-    // different handhelds, with Special-K injected; no freeze with Special-K removed; no
-    // freeze on the Moonlight nightly with the same injector; and no freeze on our own
-    // 4.5.1, which is the last release built before this flag existed.
-    //
-    // Created visible, the mode is applied at creation instead — before the decoder exists
-    // and before a single frame has been presented — and there is nothing to resize later.
-    const bool holdWindowBack = m_UnlockMode || waitsForGame();
-
+    // We always want a resizable window with High DPI enabled. It is created visible and at its
+    // final size, as upstream Moonlight does: the full-screen mode is applied at creation,
+    // before the decoder exists, so nothing has to be resized once frames are flowing (a
+    // swapchain resized mid-stream is what an overlay injector hooked into DXGI cannot survive).
     Uint32 defaultWindowFlags = SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE;
-    if (holdWindowBack) {
-        defaultWindowFlags |= SDL_WINDOW_HIDDEN;
-    }
 
     // If we're starting in windowed mode and the Moonlight GUI is maximized or
     // minimized, match that with the streaming window.
@@ -3386,8 +2954,6 @@ void Session::exec()
                          "SDL_CreateWindow() failed: %s",
                          SDL_GetError());
 
-            if (m_HostMetricsPoller)
-                m_HostMetricsPoller->stop();   // see the note where it is created
             delete m_InputHandler;
             m_InputHandler = nullptr;
             SDL_QuitSubSystem(SDL_INIT_VIDEO);
@@ -3399,27 +2965,13 @@ void Session::exec()
     m_InputHandler->setWindow(m_Window);
     PdActivate::watchInput(m_Window);
 
-    // Nothing the user does reaches the host until they can see it, and B ends the wait.
-    // Tied to the same condition as the flag above: a window that was never hidden must not
-    // start with its input suppressed, or the default path would swallow everything until
-    // the first frame lands.
-    m_InputHandler->setStreamWindowHidden(holdWindowBack);
-
     // Make up for the arrival events SDL never sent, now that the connection is up and the
     // host can be told what kind of controller it is. A no-op on the ordinary path where SDL
     // did send them.
     m_InputHandler->attachAlreadyConnectedGamepads();
 
-    // Without the wait there is no gate to finish, so the reveal is asked for now and happens
-    // as soon as the first frame lands — the behaviour StreamLight has always had. This is the
-    // default path; holding the window back is the opt-in.
-    if (!m_UnlockMode && !waitsForGame()) {
-        revealStreamWindow();
-    }
-
-    // …except in unlock mode, where the hidden window is behind a PIN pad the controller has
-    // to drive. Still nothing reaches the host: the buttons become Qt keys for the pad.
-    m_InputHandler->setUnlockMode(m_UnlockMode);
+    // The reveal is asked for now and happens as soon as the first frame lands.
+    revealStreamWindow();
 
     QImage iconImage = QIcon(":/res/local.phasedesk.PhaseDesk.svg").pixmap(ICON_SIZE, ICON_SIZE).toImage().convertToFormat(QImage::Format_RGBA8888);
     SDL_Surface* iconSurface = iconImage.isNull() ? nullptr :
@@ -3531,8 +3083,8 @@ void Session::exec()
     }
 
     // The shared clipboard: made here, on the loop's own thread, because SDL's clipboard must
-    // be used from it. Not with the older StreamTweak clipboard, and never for the PIN unlock.
-    if (!m_UnlockMode && !(m_StreamTweakEnabled && m_Preferences->clipboardSync) && m_Preferences->shareClipboard) {
+    // be used from it.
+    if (m_Preferences->shareClipboard) {
         m_HostClipboard = new HostClipboard(m_Computer->activeAddress, m_Computer->activeHttpsPort, m_Computer->serverCert);
         if (SDL_GetKeyboardFocus() == m_Window)
             m_HostClipboard->onFocusGained();
@@ -3628,10 +3180,6 @@ void Session::exec()
         // drawn smoothly and not only when an event happens to wake the loop.
         const int waitMs = (m_InputHandler != nullptr && m_InputHandler->sessionMenuAnimating()) ? 8 : 1000;
         if (!SDL_WaitEventTimeout(&event, waitMs)) {
-            // The clipboard is read on every wake, the idle one included: on Windows SDL
-            // reports a clipboard change only when the window regains focus (§79.5b).
-            if (m_ClipboardSync)
-                m_ClipboardSync->poll();
             loopTick();
             presence.runCallbacks();
             continue;
@@ -3649,15 +3197,11 @@ void Session::exec()
             // ARM core in the Steam Link, so we will wait 10 ms instead.
             SDL_Delay(10);
 #endif
-            if (m_ClipboardSync)
-                m_ClipboardSync->poll();
             loopTick();
             presence.runCallbacks();
             continue;
         }
 #endif
-        if (m_ClipboardSync)
-            m_ClipboardSync->poll();
         loopTick();
 
         switch (event.type) {
@@ -3785,8 +3329,6 @@ void Session::exec()
                 }
                 m_InputHandler->notifyFocusLost();
                 // Leaving the stream: fetch the host's clipboard now, for the Ctrl+V to come.
-                if (m_ClipboardSync)
-                    m_ClipboardSync->onFocusLost();
                 if (m_HostClipboard)
                     m_HostClipboard->onFocusLost();
                 break;
@@ -3796,8 +3338,6 @@ void Session::exec()
                 }
                 m_InputHandler->notifyFocusGained();
                 // Back in the stream: send what was copied meanwhile before it is pasted.
-                if (m_ClipboardSync)
-                    m_ClipboardSync->onFocusGained();
                 if (m_HostClipboard)
                     m_HostClipboard->onFocusGained();
                 break;
@@ -4139,11 +3679,6 @@ DispatchDeferredCleanup:
     delete m_CodecTester;
     m_CodecTester = nullptr;
 
-    // No stream left to measure or to stop: see the note where the poller is created. Before
-    // ClipboardSync::finish() below, which it no longer has anything to tell.
-    if (m_HostMetricsPoller)
-        m_HostMetricsPoller->stop();
-
     // Switch back to synchronous logging mode
     StreamUtils::exitAsyncLoggingMode();
 
@@ -4165,21 +3700,8 @@ DispatchDeferredCleanup:
     delete m_InputHandler;
     m_InputHandler = nullptr;
 
-    // Flush and stop telemetry sampler before destroying the decoder,
-    // so the final batch can still read stats from the live decoder.
-    if (m_TelemetrySampler)
-        m_TelemetrySampler->flushAndStop();
-
-    // Same window: a last look at the host's clipboard, any password we hold dropped, the
-    // key let go (CLIPEND). Blocking, like the flush above, and for the same reason.
-    if (m_ClipboardSync)
-        m_ClipboardSync->finish();
     delete m_HostClipboard;
     m_HostClipboard = nullptr;
-
-    // Same window, and for the same reason: the play-time record keeps how the session went,
-    // and those totals live in the decoder that is about to be deleted three lines below.
-    endPlaytime();
 
     // Destroy the decoder, since this must be done on the main thread
     // NB: This must happen before LiStopConnection() for pull-based

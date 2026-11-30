@@ -26,7 +26,6 @@ Rectangle {
     property var hostModel: null
     property string hostName: ""
     property int hostIndex: -1
-    property bool hostStreamTweakEnabled: false
 
     property string tab: "Display"
     property bool compatView: false

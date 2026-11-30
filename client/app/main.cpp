@@ -933,10 +933,6 @@ int main(int argc, char *argv[])
 
     QGuiApplication app(argc, argv);
 
-    // The shared clipboard sends, at the start of a stream, only what was copied since the
-    // last one — and before the first, since now (§79.6).
-    ClipboardSync::captureBaseline();
-
     // 7.0.0: created here, before anything else installs an application event filter, so its
     // keyboard filter runs AFTER SdlGamepadKeyNavigation's and InputHints' (the last one
     // installed runs first) and never sounds a Steam echo they have already swallowed.

@@ -36,7 +36,7 @@
 #define SER_STAGEFROM_OLD "stagefrom"
 #define SER_STAGETO_OLD "stageto"
 #define SER_STAGEOPACITY "stageopacity"
-#define SER_STENABLED "streamtweakenabled"
+#define SER_STENABLED_OLD "streamtweakenabled"   // removed on the next save
 #define SER_HELDASLEEP "heldasleep"
 #define SER_WAKEMAC "wakemac"
 #define SER_PD_PREFADDR "pdpreferredaddress"
@@ -79,28 +79,6 @@ NvComputer::NvComputer(QSettings& settings)
     // Absent on every host saved before 6.0.0: 0, which means "use the default".
     this->stageOpacity   = settings.value(SER_STAGEOPACITY, 0).toInt();
     this->heldAsleep     = settings.value(SER_HELDASLEEP, false).toBool();
-
-    // ⚠️ Absence of the key is NOT the same as false, and reading it as false would be a
-    // regression shipped in a release: everyone already using StreamTweak would upgrade and
-    // silently lose link matching, the PIN unlock, the last-session panel, store badges and
-    // host metrics until they found the new Settings tab.
-    //
-    // So a host stored by an older build is seeded from something we already know: the
-    // "has this host ever answered as a StreamTweak host" key that ComputerModel has been
-    // writing all along. A host that has answered starts on; anything else starts off,
-    // which is exactly what a plain Sunshine box should get. Once the user touches the
-    // switch the key exists and this branch never runs again for that host.
-    if (settings.contains(SER_STENABLED)) {
-        this->streamTweakEnabled = settings.value(SER_STENABLED).toBool();
-    }
-    else {
-        // A separate QSettings instance on purpose: `settings` is positioned inside the
-        // hosts array, so it cannot see a top-level group.
-        QSettings global;
-        this->streamTweakEnabled =
-            !this->uuid.isEmpty() &&
-            global.value(QStringLiteral("streamtweakSeen/") + this->uuid, false).toBool();
-    }
 
     // Migration: older builds could persist a Tailscale-range IP into the LAN/remote/v6
     // slots (the host reports its Tailscale-interface IP as LocalIP when reached over
@@ -236,7 +214,7 @@ void NvComputer::serialize(QSettings& settings, bool serializeApps) const
     settings.remove(SER_STAGEFROM_OLD);
     settings.remove(SER_STAGETO_OLD);
     settings.setValue(SER_STAGEOPACITY, stageOpacity);
-    settings.setValue(SER_STENABLED, streamTweakEnabled);
+    settings.remove(SER_STENABLED_OLD);
     settings.setValue(SER_HELDASLEEP, heldAsleep);
 
     // Avoid deleting an existing applist if we couldn't get one
@@ -271,7 +249,6 @@ bool NvComputer::isEqualSerialized(const NvComputer &that) const
            this->stageImagePathLight == that.stageImagePathLight &&
            this->stageImageLightSet == that.stageImageLightSet &&
            this->stageOpacity == that.stageOpacity &&
-           this->streamTweakEnabled == that.streamTweakEnabled &&
            this->heldAsleep == that.heldAsleep &&
            this->appList == that.appList;
 }
@@ -282,13 +259,12 @@ void NvComputer::sortAppList()
     // the same order and asserts that the two agree. Change one and the other must follow —
     // which is precisely why it is no longer written out twice.
     //
-    // Read once for the whole sort rather than per comparison: the name comes off disk, and a
+    // Read once for the whole sort rather than per comparison: the pins come off disk, and a
     // comparator is called O(n log n) times.
-    const QString lastPlayed = PlaytimeManager::get()->lastPlayedOn(uuid).name;
     const QSet<QString> pinned = PlaytimeManager::get()->pinnedOn(uuid);
 
-    std::stable_sort(appList.begin(), appList.end(), [&lastPlayed, &pinned](const NvApp& a, const NvApp& b) {
-        int oa = appSortOrder(a.name, lastPlayed, pinned), ob = appSortOrder(b.name, lastPlayed, pinned);
+    std::stable_sort(appList.begin(), appList.end(), [&pinned](const NvApp& a, const NvApp& b) {
+        int oa = appSortOrder(a.name, pinned), ob = appSortOrder(b.name, pinned);
         if (oa != ob) return oa < ob;
         return a.name.toLower() < b.name.toLower();
     });
@@ -305,11 +281,6 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
     }
 
     this->uuid = NvHTTP::getXmlString(serverInfo, "uniqueid");
-
-    // A freshly discovered host starts with the integration off: nothing has told us this
-    // machine runs StreamTweak, and the Settings tab is where that gets decided. The
-    // "upgrade from an older build" case is the QSettings constructor's, not this one.
-    this->streamTweakEnabled = false;
 
     QString newMacString = NvHTTP::getXmlString(serverInfo, "mac");
     if (newMacString != "00:00:00:00:00:00") {
@@ -875,8 +846,7 @@ bool NvComputer::update(const NvComputer& that)
         ASSIGN_IF_CHANGED_AND_NONNULL(ipv6Address);
     }
     // Adopt a Tailscale endpoint discovered from the host's reported addresses
-    // (classified in the serverinfo constructor), but never clobber one already
-    // provided by the StreamTweak bridge — that one is authoritative.
+    // (classified in the serverinfo constructor), but never clobber one already known.
     if (this->tailscaleAddress.isNull() && !that.tailscaleAddress.isNull()) {
         this->tailscaleAddress = that.tailscaleAddress;
         changed = true;

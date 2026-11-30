@@ -114,13 +114,6 @@ SdlGamepadKeyNavigation::SdlGamepadKeyNavigation(StreamingPreferences* prefs)
     }
 }
 
-void SdlGamepadKeyNavigation::simulateKey(int qtKey)
-{
-    Qt::Key key = static_cast<Qt::Key>(qtKey);
-    sendKey(QEvent::Type::KeyPress,   key);
-    sendKey(QEvent::Type::KeyRelease, key);
-}
-
 QString SdlGamepadKeyNavigation::controllerType() const
 {
     // A forced glyph-set preference overrides auto-detection so users with
@@ -556,19 +549,6 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
                 }
             }
 
-            // After the right stick scrolled the view away, the first D-pad step brings the
-            // focused element back into view and goes no further (7.0.0). Its release is let
-            // through: a release with no press is ignored by every control.
-            if (m_ScrolledAway && type == QEvent::Type::KeyPress
-                    && (event.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP
-                        || event.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_DOWN
-                        || event.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_LEFT
-                        || event.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) {
-                m_ScrolledAway = false;
-                emit refocusRequested();
-                break;
-            }
-
             switch (event.cbutton.button) {
             case SDL_CONTROLLER_BUTTON_DPAD_UP:
             case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
@@ -754,12 +734,6 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
         if (SDL_GetTicks() - m_LastAxisNavigationEventTime < AXIS_NAVIGATION_REPEAT_DELAY) {
             // Do nothing
         }
-        // The first left-stick step after a scroll only re-focuses, as the D-pad does.
-        else if (stickNav != NB_COUNT && m_ScrolledAway) {
-            m_ScrolledAway = false;
-            emit refocusRequested();
-            m_LastAxisNavigationEventTime = SDL_GetTicks();
-        }
         // A layout that sends the stick as arrow keys echoes it like the D-pad (#24). The repeat
         // delay still restarts, so a dropped step is not retried on the next poll.
         else if (stickNav != NB_COUNT && padPressIsEcho(stickNav)) {
@@ -855,24 +829,6 @@ void SdlGamepadKeyNavigation::setScrollVelocity(qreal pxPerSecond)
     emit scrollVelocityChanged();
 }
 
-void SdlGamepadKeyNavigation::setScrollAvailable(QObject* view, bool available)
-{
-    if (view == nullptr) return;
-    const bool before = !m_ScrollViews.isEmpty();
-    if (available && !m_ScrollViews.contains(view)) {
-        // A view destroyed while it could scroll must not leave the prompt on. One connection
-        // per view while it is in the set, dropped with it: availability flips at every focus
-        // move, and Qt::UniqueConnection does not work with a lambda.
-        m_ScrollViews.insert(view, connect(view, &QObject::destroyed, this, [this, view]() {
-            if (m_ScrollViews.remove(view) && m_ScrollViews.isEmpty()) emit scrollAvailableChanged();
-        }));
-    }
-    else if (!available && m_ScrollViews.contains(view)) {
-        disconnect(m_ScrollViews.take(view));
-    }
-    if (before != !m_ScrollViews.isEmpty()) emit scrollAvailableChanged();
-}
-
 void SdlGamepadKeyNavigation::sendDpad(int sdlButton, QEvent::Type type, bool autoRepeat)
 {
     switch (sdlButton) {
@@ -942,24 +898,4 @@ void SdlGamepadKeyNavigation::updateTimerState()
         m_PollingTimer->start(50);
         slDbg("polling timer STARTED (50ms)");
     }
-}
-
-void SdlGamepadKeyNavigation::setUiNavMode(bool uiNavMode)
-{
-    m_UiNavMode = uiNavMode;
-}
-
-int SdlGamepadKeyNavigation::getConnectedGamepads()
-{
-    Q_ASSERT(m_Enabled);
-
-    int count = 0;
-    int numJoysticks = SDL_NumJoysticks();
-    for (int i = 0; i < numJoysticks; i++) {
-        if (SDL_IsGameController(i)) {
-            count++;
-        }
-    }
-
-    return count;
 }

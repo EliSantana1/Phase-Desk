@@ -495,13 +495,3 @@ void ShortcutManager::resetGamepad(int action)
     settings.endGroup();
     emit shortcutsChanged();
 }
-
-void ShortcutManager::resetAll()
-{
-    for (int i = 0; i < KB_COUNT; i++) {
-        resetKeyboard(i);
-    }
-    for (int i = 0; i < PAD_COUNT; i++) {
-        resetGamepad(i);
-    }
-}

@@ -241,24 +241,6 @@ void SystemProperties::updateDecoderProperties(bool hasHardwareAcceleration, boo
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 
-QRect SystemProperties::getNativeResolution(int displayIndex)
-{
-    // Returns default constructed QRect if out of bounds
-    return monitorNativeResolutions.value(displayIndex);
-}
-
-QRect SystemProperties::getSafeAreaResolution(int displayIndex)
-{
-    // Returns default constructed QRect if out of bounds
-    return monitorSafeAreaResolutions.value(displayIndex);
-}
-
-int SystemProperties::getRefreshRate(int displayIndex)
-{
-    // Returns 0 if out of bounds
-    return monitorRefreshRates.value(displayIndex);
-}
-
 void SystemProperties::startAsyncLoad()
 {
     if (systemPropertyQueryThread) {
@@ -383,121 +365,6 @@ void SystemProperties::refreshDisplays()
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 
-QVariantMap SystemProperties::vrrRecommendation()
-{
-    if (VideoOptions::displayCount() == 0) {
-        refreshDisplays();
-    }
-
-    // The highest usable refresh among the client displays: on a two-screen desk the
-    // recommendation that matters is the one the stream can actually reach.
-    int bestRefresh = 0;
-    for (int hz : monitorRefreshRates) {
-        if (hz > bestRefresh) {
-            bestRefresh = hz;
-        }
-    }
-
-    const int fps = VrrRatePolicy::vrrRateForRefresh(bestRefresh);
-    QVariantMap map;
-    if (fps > 0) {
-        map.insert(QStringLiteral("fps"), fps);
-        map.insert(QStringLiteral("refreshHz"), bestRefresh);
-    }
-    return map;
-}
-
-QVariantMap SystemProperties::videoOptions()
-{
-    /*
-     * Normally the snapshot is already there: startAsyncLoad() takes it during startup.
-     * It is not on the paths where that never runs — a launch straight into a stream, where
-     * isGuiLaunch is false — and a picker built then would silently offer the presets
-     * alone, which is precisely the bug this feature exists to end.
-     *
-     * ⚠️ Only when it is empty. refreshDisplays() clears monitorNativeResolutions but
-     * APPENDS to monitorRefreshRates (upstream's asymmetry, untouched here), so calling it
-     * a second time over a populated list would duplicate every rate.
-     */
-    if (VideoOptions::displayCount() == 0) {
-        refreshDisplays();
-    }
-
-    QVariantMap map;
-
-    QVariantList frameRates;
-    for (int fps : VideoOptions::frameRates()) {
-        QVariantMap entry;
-        entry.insert(QStringLiteral("value"), fps);
-        entry.insert(QStringLiteral("label"), VideoOptions::frameRateLabel(fps));
-        // isNative, not native: the latter is a reserved word in some ECMAScript editions
-        // and this map is read from QML.
-        entry.insert(QStringLiteral("isNative"), VideoOptions::isNativeFrameRate(fps));
-        frameRates.append(entry);
-    }
-
-    QVariantList resolutions;
-    for (const QSize& size : VideoOptions::resolutions()) {
-        QVariantMap entry;
-        entry.insert(QStringLiteral("width"), size.width());
-        entry.insert(QStringLiteral("height"), size.height());
-        entry.insert(QStringLiteral("label"), VideoOptions::resolutionLabel(size));
-        entry.insert(QStringLiteral("isNative"), VideoOptions::isNativeResolution(size));
-        resolutions.append(entry);
-    }
-
-    map.insert(QStringLiteral("fps"), frameRates);
-    map.insert(QStringLiteral("res"), resolutions);
-    map.insert(QStringLiteral("fpsHint"), VideoOptions::nativeRefreshHint());
-    map.insert(QStringLiteral("resHint"), VideoOptions::nativeResolutionHint());
-    map.insert(QStringLiteral("displays"), VideoOptions::displayCount());
-    return map;
-}
-
-void SystemProperties::restartApplication()
-{
-    // Build the new argv: same executable path, same CLI arguments minus argv[0].
-    QStringList args = QCoreApplication::arguments();
-    if (!args.isEmpty()) {
-        args.removeFirst();
-    }
-
-    const QString exePath = QCoreApplication::applicationFilePath();
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "SystemProperties: restarting (%s)", exePath.toUtf8().constData());
-
-    // ⚠️ Stop listening on the single-instance pipe BEFORE spawning, or the restart
-    // silently turns into a plain quit — which is exactly what it did until 5.4.0.
-    //
-    // The replacement runs SingleInstance::attach() within a few hundred ms, long
-    // before this process has finished tearing down Qt, SDL and FFmpeg. It connects
-    // to the pipe we are still holding, concludes an instance is already running,
-    // sends RAISE and returns 0. We then quit — and there is nothing left. Nobody
-    // sees an error, because from each process's own point of view it did the right
-    // thing. Closing the pipe first makes the child's probe fail, which is what makes
-    // it become the primary instance.
-    //
-    // Ordered so a failed spawn is recoverable: if startDetached fails we are still
-    // running, so re-listen and leave everything as it was.
-    SingleInstance* instance = SingleInstance::primary();
-    if (instance != nullptr) {
-        instance->release();
-    }
-
-    // QProcess::startDetached spawns a fully independent child process — it does
-    // not wait on the parent exiting, so calling quit() right after is safe.
-    if (!QProcess::startDetached(exePath, args)) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "SystemProperties: restart failed to spawn detached process");
-        if (instance != nullptr) {
-            instance->attach();
-        }
-        return;
-    }
-
-    QCoreApplication::quit();
-}
-
 void SystemProperties::shutdownClient(bool installUpdates)
 {
 #ifdef Q_OS_WIN32
@@ -584,11 +451,6 @@ void SystemProperties::scheduleSettingsReset()
     s.sync();
 }
 
-void SystemProperties::acknowledgeSettingsReset()
-{
-    StoreReset::acknowledge();
-}
-
 void SystemProperties::recreateNativeWindow()
 {
     const auto windows = QGuiApplication::topLevelWindows();
@@ -619,21 +481,6 @@ void SystemProperties::recreateNativeWindow()
     }
 }
 
-QVariantMap SystemProperties::localLinkInfo()
-{
-    LinkSpeed::Info info = LinkSpeed::probeDefaultRoute();
-
-    static const char* const kStatus[] = { "wired", "wireless", "virtual", "nolinkspeed", "unavailable" };
-
-    QVariantMap out;
-    out[QStringLiteral("status")]  = QString::fromLatin1(kStatus[static_cast<int>(info.status)]);
-    out[QStringLiteral("mbps")]    = static_cast<qulonglong>(info.mbps);
-    out[QStringLiteral("adapter")] = info.adapterName;
-    out[QStringLiteral("reason")]  = info.reason;
-    out[QStringLiteral("usable")]  = info.usable();
-    return out;
-}
-
 #ifdef Q_OS_WIN32
 namespace
 {
@@ -655,31 +502,6 @@ namespace
     }
 }
 #endif
-
-QStringList SystemProperties::clientPowerModes()
-{
-    QStringList modes;
-#ifdef Q_OS_WIN32
-    if (!enableShutdownPrivilege())
-        return modes;
-
-    SYSTEM_POWER_CAPABILITIES caps = {};
-    if (GetPwrCapabilities(&caps)) {
-        if (caps.SystemS1 || caps.SystemS2 || caps.SystemS3 || caps.AoAc)
-            modes << QStringLiteral("sleep");
-        // No "hibernate" (decision of 19/09/2026): a host in hibernation woke by itself ~30 s
-        // after this client, holding it asleep, had stopped talking to it (§77). StreamTweak
-        // still reports and carries it out; the Power dialog does not offer it on either row.
-    }
-    modes << QStringLiteral("restart") << QStringLiteral("shutdown");
-#endif
-    return modes;
-}
-
-QString SystemProperties::clientName()
-{
-    return QSysInfo::machineHostName();
-}
 
 void SystemProperties::powerClient(const QString& mode, bool installUpdates)
 {
@@ -756,107 +578,4 @@ void SystemProperties::powerClient(const QString& mode, bool installUpdates)
     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                 "SystemProperties: powerClient is only supported on Windows");
 #endif
-}
-
-bool SystemProperties::updatesPending()
-{
-#ifdef Q_OS_WIN32
-    // The two registry keys Windows sets when an installed update is waiting for a
-    // reboot. Mirrors WindowsUpdateState on the host. KEY_WOW64_64KEY: always read the
-    // 64-bit view regardless of our own bitness.
-    auto keyExists = [](const wchar_t* subKey) -> bool {
-        HKEY h = nullptr;
-        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, subKey, 0, KEY_READ | KEY_WOW64_64KEY, &h) == ERROR_SUCCESS) {
-            RegCloseKey(h);
-            return true;
-        }
-        return false;
-    };
-    return keyExists(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending")
-        || keyExists(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired");
-#else
-    return false;
-#endif
-}
-
-QVariantList SystemProperties::changelogForCurrentMajor() const
-{
-    QVariantList out;
-    QFile f(QStringLiteral(":/changelog.txt"));
-    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        return out;
-    }
-    const QStringList lines = QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'));
-
-    const QVersionNumber running = QVersionNumber::fromString(versionString);
-    // "Version 7.0.0 - Name (dd/mm/yyyy)" or "Version 7.0.0 (dd/mm/yyyy)"
-    static const QRegularExpression header(
-        QStringLiteral("^Version\\s+([0-9.]+)(?:\\s+-\\s+\"?(.*?)\"?)?\\s+\\(([^)]*)\\)\\s*$"));
-
-    QVariantMap entry;
-    QVariantList sections;
-    QVariantMap section;
-    QVariantList items;
-    bool keep = false;
-
-    auto flushSection = [&]() {
-        if (!section.isEmpty()) {
-            section[QStringLiteral("items")] = items;
-            sections.append(section);
-        }
-        section.clear();
-        items.clear();
-    };
-    auto flushEntry = [&]() {
-        flushSection();
-        if (keep && !entry.isEmpty()) {
-            entry[QStringLiteral("sections")] = sections;
-            out.append(entry);
-        }
-        entry.clear();
-        sections.clear();
-        keep = false;
-    };
-
-    for (QString line : lines) {
-        line = line.trimmed();
-        const QRegularExpressionMatch m = header.match(line);
-        if (m.hasMatch()) {
-            flushEntry();
-            const QVersionNumber v = QVersionNumber::fromString(m.captured(1));
-            // This major only, and nothing newer than what is running: a changelog written
-            // ahead of a release must not show up in the build before it.
-            keep = v.majorVersion() == running.majorVersion() && v <= running;
-            entry[QStringLiteral("version")] = m.captured(1);
-            entry[QStringLiteral("name")] = m.captured(2);
-            entry[QStringLiteral("date")] = m.captured(3);
-            entry[QStringLiteral("intro")] = QString();
-            continue;
-        }
-        if (entry.isEmpty() || line.isEmpty()
-                || line.startsWith(QLatin1String("---")) || line.startsWith(QLatin1String("==="))) {
-            continue;
-        }
-        const QString bullet = QStringLiteral("•");
-        if (line.endsWith(QLatin1Char(':')) && !line.startsWith(bullet)) {
-            flushSection();
-            section[QStringLiteral("title")] = line.left(line.size() - 1);
-            continue;
-        }
-        if (line.startsWith(bullet)) {
-            const QString body = line.mid(1).trimmed();
-            const int dash = body.indexOf(QStringLiteral(" — "));
-            QVariantMap item;
-            item[QStringLiteral("lead")] = dash > 0 ? body.left(dash) : QString();
-            item[QStringLiteral("text")] = dash > 0 ? body.mid(dash + 3) : body;
-            items.append(item);
-            continue;
-        }
-        if (section.isEmpty()) {
-            const QString intro = entry.value(QStringLiteral("intro")).toString();
-            entry[QStringLiteral("intro")] = intro.isEmpty() ? line : intro + QLatin1Char(' ') + line;
-        }
-    }
-    flushEntry();
-    return out;
 }

@@ -139,11 +139,12 @@ inline QString hostControlName(HostControl c)
 }
 
 /**
- * How a game's name is compared wherever the NAME is the key — play time and pins: runs of
- * whitespace collapsed and case folded, so "Hollow  Knight" and "hollow knight" are one game.
+ * How a game's name is compared wherever the NAME is the key — pins and the GAMES / APPS
+ * moves: runs of whitespace collapsed and case folded, so "Hollow  Knight" and "hollow knight"
+ * are one game.
  *
- * ⚠️ One spelling. PlaytimeManager::normalise() delegates here, and appSortOrder() below uses
- * it for pins, so the sort and the store cannot disagree about whether two names match.
+ * ⚠️ One spelling. PlaytimeManager uses it for what it stores, and appSortOrder() below for
+ * pins, so the sort and the store cannot disagree about whether two names match.
  */
 inline QString normaliseGameName(const QString& name)
 {
@@ -151,30 +152,25 @@ inline QString normaliseGameName(const QString& name)
 }
 
 /**
- * Where an app sits in the list: the game you last played first, then the games you pinned
- * (6.0.0), then the desktop, the virtual display (6.1.0), Steam's shell, then everything
- * else alphabetically. The three launchers are compared trimmed, like isSystemApp(): the 2.0
- * servers pad some titles with leading spaces.
+ * Where an app sits in the list: the games you pinned (6.0.0) first, then the desktop, the
+ * virtual display (6.1.0), Steam's shell, then everything else alphabetically. The three
+ * launchers are compared trimmed, like isSystemApp(): the 2.0 servers pad some titles with
+ * leading spaces.
  *
  * ⚠️ Shared so the two sort sites cannot drift — NvComputer::sortAppList() orders the list
- * and AppModel::updateAppList() inserts against that order, then asserts the two agree.
+ * and AppModel::updateAppList() inserts against that order.
  *
- * `lastPlayedName` is empty on every host where nothing has been streamed yet, and `pinned`
- * (normalised names, see normaliseGameName) is empty until something is pinned — with both
- * empty this is exactly the order it always was. A pinned game that is also the last played
- * one sorts as last played: it is shown once, at the top.
+ * `pinned` (normalised names, see normaliseGameName) is empty until something is pinned, and
+ * with it empty this is exactly the order it always was.
  */
-inline int appSortOrder(const QString& name, const QString& lastPlayedName = QString(),
-                        const QSet<QString>& pinned = QSet<QString>())
+inline int appSortOrder(const QString& name, const QSet<QString>& pinned = QSet<QString>())
 {
-    if (!lastPlayedName.isEmpty()
-        && name.compare(lastPlayedName, Qt::CaseInsensitive) == 0) return 0;
-    if (!pinned.isEmpty() && pinned.contains(normaliseGameName(name))) return 1;
+    if (!pinned.isEmpty() && pinned.contains(normaliseGameName(name))) return 0;
     const QString n = name.trimmed();
-    if (isDesktopName(n)) return 2;
-    if (n.compare(QStringLiteral("Virtual Display"), Qt::CaseInsensitive) == 0) return 3;
-    if (n.compare(QStringLiteral("Steam Big Picture"), Qt::CaseInsensitive) == 0) return 4;
-    return 5;
+    if (isDesktopName(n)) return 1;
+    if (n.compare(QStringLiteral("Virtual Display"), Qt::CaseInsensitive) == 0) return 2;
+    if (n.compare(QStringLiteral("Steam Big Picture"), Qt::CaseInsensitive) == 0) return 3;
+    return 4;
 }
 
 class NvApp

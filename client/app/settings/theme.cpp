@@ -305,13 +305,6 @@ void Theme::onLocation(bool ok, double lat, double lon)
     reevaluate();
 }
 
-void Theme::refreshLocation()
-{
-    if (m_Mode == ModeAuto) {
-        askLocation(false);
-    }
-}
-
 void Theme::reevaluate(bool notify)
 {
     const bool wasForced = m_Forced >= 0;
@@ -349,28 +342,6 @@ void Theme::clearForce()
     m_Forced = -1;
     m_ForcedUntil = 0;
     save();
-}
-
-void Theme::toggleLight()
-{
-    const bool target = !m_Light;
-    if (m_Mode == ModeDark || m_Mode == ModeLight) {
-        setMode(target ? ModeLight : ModeDark);
-        return;
-    }
-
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const bool natural = m_Mode == ModeSystem ? systemLight() : scheduleLight(now);
-    if (target == natural) {
-        m_Forced = -1;
-        m_ForcedUntil = 0;
-    }
-    else {
-        m_Forced = target ? 1 : 0;
-        m_ForcedUntil = m_Mode == ModeAuto ? nextTransition(now) : 0;
-    }
-    save();
-    reevaluate(true);
 }
 
 int Theme::forcedUntilMinutes() const
@@ -578,26 +549,6 @@ QVariantList Theme::accentPalette() const
     return out;
 }
 
-QString Theme::accentName(const QColor& c) const
-{
-    for (const auto& v : VividAccents) {
-        if (QColor(v.rgb).rgb() == c.rgb()) {
-            return QString::fromLatin1(v.name);
-        }
-    }
-    return QString();
-}
-
-void Theme::previewAccent(const QColor& c)
-{
-    if (!c.isValid() || c == m_Accent) {
-        return;
-    }
-
-    m_Accent = c;
-    emit changed();
-}
-
 void Theme::setAccent(const QColor& c)
 {
     if (!c.isValid()) {
@@ -655,11 +606,6 @@ void Theme::setReduceAnimations(bool on)
     m_ReduceAnimations = on;
     save();
     emit changed();
-}
-
-int Theme::interfaceRefreshHz() const
-{
-    return UiAnimationDriver::screenHz();
 }
 
 void Theme::setUnlockFrameRate(bool on)

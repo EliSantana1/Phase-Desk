@@ -556,14 +556,3 @@ void NetworkBuffers::finishApply(bool started, bool cancelled, unsigned long exi
     }
     emit changed();
 }
-
-void NetworkBuffers::copyCommand()
-{
-    QGuiApplication::clipboard()->setText(manualCommand());
-#ifdef Q_OS_WIN
-    m_Message = tr("Command copied. Paste it into PowerShell opened as administrator.");
-#else
-    m_Message = tr("Command copied. Paste it into a terminal and enter your password.");
-#endif
-    emit changed();
-}

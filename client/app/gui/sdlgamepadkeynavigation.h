@@ -32,9 +32,6 @@ class SdlGamepadKeyNavigation : public QObject
     // 8.0.0: the same speed for the stick's horizontal axis, positive = right — for the few
     // views that scroll sideways (the profile strip of Host profiles, #42).
     Q_PROPERTY(qreal scrollVelocityX READ scrollVelocityX NOTIFY scrollVelocityXChanged)
-    // 7.0.0: some view would move under the right stick right now (a PadScroll with room to
-    // scroll holds the focus) — the status bar draws its "Scroll" prompt from this.
-    Q_PROPERTY(bool scrollAvailable READ scrollAvailable NOTIFY scrollAvailableChanged)
     // 8.0.0: Steam's Desktop Layout has been seen sending the pad as keyboard too (the same thing
     // steamDesktopLayoutDetected says once). Its copy of A can arrive first, as a real Return,
     // and the on-screen keyboard reads A from the scan code: with this set it opens on that
@@ -51,26 +48,6 @@ public:
     Q_INVOKABLE void disable();
 
     Q_INVOKABLE void notifyWindowFocus(bool hasFocus);
-
-    Q_INVOKABLE void setUiNavMode(bool settingsMode);
-
-    Q_INVOKABLE int getConnectedGamepads();
-
-    // Simulate a key press+release pair on the focused window. Used by the
-    // clickable status-bar prompts so a mouse click on (e.g.) "Settings" or
-    // "Back" produces the same effect as the matching gamepad button.
-    Q_INVOKABLE void simulateKey(int qtKey);
-
-    /** A view really moved for scrollVelocity: the next navigation step re-focuses (7.0.0). */
-    Q_INVOKABLE void noteScrolled() { m_ScrolledAway = true; }
-
-    /** A PadScroll says whether its view could scroll now (7.0.0). Forgotten when it goes. */
-    Q_INVOKABLE void setScrollAvailable(QObject* view, bool available);
-    bool scrollAvailable() const { return !m_ScrollViews.isEmpty(); }
-
-    // Re-emit controllerTypeChanged so the UI re-resolves glyphs after the user
-    // changes the glyph-set preference in Settings.
-    Q_INVOKABLE void refreshGlyphPreference() { emit controllerTypeChanged(); }
 
     QString controllerType() const;
 
@@ -92,13 +69,10 @@ signals:
     void steamDesktopLayoutDetected(bool menuHoldSwitches);
     void desktopLayoutEchoesChanged();
 
-    // 7.0.0 — the right stick scrolls. The view that holds the focus moves by scrollVelocity
-    // (PadScroll.qml) and calls noteScrolled(); the next D-pad or left-stick step then only
-    // brings the focused element back into view (refocusRequested) instead of moving the focus.
+    // 7.0.0 — the right stick scrolls: the view that holds the focus moves by scrollVelocity
+    // (PadScroll.qml).
     void scrollVelocityChanged();
     void scrollVelocityXChanged();
-    void scrollAvailableChanged();
-    void refocusRequested();
 
 private:
     void sendKey(QEvent::Type type, Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier,
@@ -149,10 +123,8 @@ private:
     Uint32 m_LastAxisNavigationEventTime;
     // Triggers are edge-detected, not fed through the stick repeat timer above:
     // pulling LT/RT is one discrete "previous/next host", not a direction you hold.
-    bool m_ScrolledAway = false;
     qreal m_ScrollVelocity = 0;
     qreal m_ScrollVelocityX = 0;
-    QHash<QObject*, QMetaObject::Connection> m_ScrollViews;
     // 7.0.0: the D-pad direction held down (an SDL button, -1 = none), when it went down and
     // when it last repeated. SDL sends one event per press, so a held D-pad used to move one
     // step and stop: a slider could not be swept, a list not run through.

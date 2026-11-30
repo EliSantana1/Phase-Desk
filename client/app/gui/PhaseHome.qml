@@ -350,7 +350,6 @@ FocusScope {
         hostName: home.wakeHostName
         step: home.wakeStep
         detail: home.wakeDetail
-        waitForStreamTweak: false
         stepStart:  home.wakeStepStart
         stepMs:     home.wakeStepMs
         stepResult: home.wakeStepResult

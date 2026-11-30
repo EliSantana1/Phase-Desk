@@ -58,9 +58,6 @@
 #define SER_PACKETSIZE "packetsize"
 #define SER_DETECTNETBLOCKING "detectnetblocking"
 #define SER_AUTORECONNECTNOVIDEO "autoreconnectnovideo"
-#define SER_MATCHHOSTLINKSPEED "matchhostlinkspeed"
-#define SER_WAITFORGAME "waitforgame"
-#define SER_CLIPBOARDSYNC "clipboardsync"
 #define SER_SHARECLIPBOARD "pd/shareclipboard"
 #define SER_SESSIONBUTTON "pd/sessionbutton/on"
 #define SER_SESSIONBUTTONSHOW "pd/sessionbutton/show"
@@ -171,9 +168,6 @@ StreamingPreferences* StreamingPreferences::clone(QObject* parent) const
     p->gamepadMouse = gamepadMouse;
     p->detectNetworkBlocking = detectNetworkBlocking;
     p->autoReconnectNoVideo = autoReconnectNoVideo;
-    p->matchHostLinkSpeed = matchHostLinkSpeed;
-    p->waitForGameOnScreen = waitForGameOnScreen;
-    p->clipboardSync = clipboardSync;
     p->shareClipboard = shareClipboard;
     p->sessionButton = sessionButton;
     p->sessionButtonShow = sessionButtonShow;
@@ -313,7 +307,6 @@ void StreamingPreferences::reload()
     // On by default: once both sides are updated the pair just works, and the whole
     // handshake is skipped when the host is already at the right speed — which is the
     // common case, and costs nothing.
-    matchHostLinkSpeed = settings.value(SER_MATCHHOSTLINKSPEED, true).toBool();
     // ⚠️ `matchrefreshrate` is deliberately NOT read any more, and the key is left in the
     // store rather than deleted. It backed "Match refresh rate", removed in 5.5.0: putting
     // the panel on the stream's own rate measured worse than presenting at half rate on a
@@ -323,8 +316,6 @@ void StreamingPreferences::reload()
     // soon as the session is up. Holding the launch screen until the host says the game is on
     // screen is the opt-in, because it is the answer to a problem not everyone has — and a
     // title that opens its own launcher never satisfies it at all.
-    waitForGameOnScreen = settings.value(SER_WAITFORGAME, false).toBool();
-    clipboardSync = settings.value(SER_CLIPBOARDSYNC, false).toBool();
     shareClipboard = settings.value(SER_SHARECLIPBOARD, true).toBool();
     sessionButton = settings.value(SER_SESSIONBUTTON, true).toBool();
     sessionButtonShow = qBound(0, settings.value(SER_SESSIONBUTTONSHOW, int(SBS_HOVER)).toInt(), 1);
@@ -373,17 +364,18 @@ void StreamingPreferences::reload()
     // left alone: the card's old Default (Video, Bitrate, both drops, Latency, Decode, Host
     // metrics) now shows as Custom, with nothing taken away from it.
     overlayItems = settings.value(SER_OVERLAYITEMS, OI_DEFAULT).toInt();
-    // ⚠️ Strip the two retired bits, or a mask saved by an older build carries bits no
+    // ⚠️ Strip the retired bits, or a mask saved by an older build carries bits no
     // item answers to any more — and a Full chosen there would no longer equal OI_ALL,
     // so the Overlay tab would report Custom to everyone who had picked Full. Bit 11 was
-    // OI_PACING (every build up to 5.1.3) and bit 13 was OI_CADENCE (5.1.2 and 5.1.3).
+    // OI_PACING (every build up to 5.1.3), bit 12 OI_HOST_METRICS (StreamTweak) and bit 13
+    // OI_CADENCE (5.1.2 and 5.1.3).
     // Clearing them first makes the Full case fall out on its own, so there is nothing
     // else to special-case.
-    overlayItems &= ~((1 << 11) | (1 << 13));
+    overlayItems &= ~((1 << 11) | (1 << 12) | (1 << 13));
     // The bar's own lines (8.3.0): its Minimal and Full are not the card's, so neither is its
     // choice. Starts on the shared Default, the five figures of issue #47.
     overlayBarItems = settings.value(SER_OVERLAYBARITEMS, OI_DEFAULT).toInt();
-    overlayBarItems &= ~((1 << 11) | (1 << 13));
+    overlayBarItems &= ~((1 << 11) | (1 << 12) | (1 << 13));
     packetSize = settings.value(SER_PACKETSIZE, 0).toInt();
     swapMouseButtons = settings.value(SER_SWAPMOUSEBUTTONS, false).toBool();
     muteOnFocusLoss = settings.value(SER_MUTEONFOCUSLOSS, false).toBool();
@@ -517,9 +509,6 @@ void StreamingPreferences::save()
     settings.setValue(SER_PACKETSIZE, packetSize);
     settings.setValue(SER_DETECTNETBLOCKING, detectNetworkBlocking);
     settings.setValue(SER_AUTORECONNECTNOVIDEO, autoReconnectNoVideo);
-    settings.setValue(SER_MATCHHOSTLINKSPEED, matchHostLinkSpeed);
-    settings.setValue(SER_WAITFORGAME, waitForGameOnScreen);
-    settings.setValue(SER_CLIPBOARDSYNC, clipboardSync);
     settings.setValue(SER_SHARECLIPBOARD, shareClipboard);
     settings.setValue(SER_SESSIONBUTTON, sessionButton);
     settings.setValue(SER_SESSIONBUTTONSHOW, sessionButtonShow);

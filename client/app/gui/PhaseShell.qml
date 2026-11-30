@@ -56,9 +56,6 @@ FocusScope {
 
     // No-ops kept so shared code (dialogs, the launch screen) can call them safely.
     function noteStreamEnded() {}
-    function checkGameAfterQuit() {}
-    function launchWhenUnlocked(idx, hostName, launchFn, owner) { if (launchFn) launchFn() }
-    function dropLaunchWhenUnlocked(owner) {}
     function takeOverBar(owner) {}
     function releaseBar(owner) {}
 

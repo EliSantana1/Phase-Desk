@@ -78,12 +78,6 @@ QString LogsAndCache::coverDir() const
     return QDir::toNativeSeparators(Path::getBoxArtCacheDir());
 }
 
-QString LogsAndCache::choicePath(int choice) const
-{
-    const QString dir = Path::logDirForChoice(choice, m_CustomDir);
-    return dir.isEmpty() ? QString() : QDir::toNativeSeparators(QDir::cleanPath(dir));
-}
-
 void LogsAndCache::refresh()
 {
     const QDir logs(Path::getLogDir());
@@ -146,11 +140,6 @@ void LogsAndCache::openLogFolder()
     openFolder(Path::getLogDir());
 }
 
-void LogsAndCache::openCoverFolder()
-{
-    openFolder(Path::getBoxArtCacheDir());
-}
-
 QString LogsAndCache::clearLogs()
 {
     const QDir logs(Path::getLogDir());
@@ -173,73 +162,4 @@ QString LogsAndCache::clearLogs()
         text += QStringLiteral(" · ") + count(failed, "file", "files") + QStringLiteral(" in use not removed");
     }
     return text + QStringLiteral(" · ") + tr("the current log is kept");
-}
-
-QString LogsAndCache::clearCoverCache()
-{
-    const QString root = Path::getBoxArtCacheDir();
-    int removed = 0, failed = 0;
-
-    QDirIterator it(root, QDir::Files, QDirIterator::Subdirectories);
-    while (it.hasNext()) {
-        if (QFile::remove(it.next())) removed++; else failed++;
-    }
-    // The per-host folders are made again on demand (BoxArtManager::getFilePathForBoxArt)
-    for (const QFileInfo& d : QDir(root).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-        QDir().rmdir(d.filePath());
-    }
-    BoxArtManager::forgetCheckedCovers();
-    qInfo() << "Cleared cover cache:" << removed << "removed," << failed << "failed";
-
-    refresh();
-    QString text = QStringLiteral("Removed ") + count(removed, "cover", "covers");
-    if (failed > 0) {
-        text += QStringLiteral(" · ") + QString::number(failed) + QStringLiteral(" in use not removed");
-    }
-    return text + QStringLiteral(" · ") + tr("they download again when shown");
-}
-
-QString LogsAndCache::setLogDirChoice(int choice, const QString& customDir)
-{
-    QString custom = m_CustomDir;
-    if (choice == Path::LDC_CUSTOM) {
-        const QUrl url(customDir);
-        custom = url.isLocalFile() ? url.toLocalFile() : customDir;
-        if (custom.isEmpty()) {
-            return tr("No folder was picked");
-        }
-    }
-
-    const QString dir = QDir::cleanPath(Path::logDirForChoice(choice, custom));
-    if (sameFile(dir) == sameFile(Path::getLogDir())) {
-        m_LogDirChoice = choice;
-        m_CustomDir = custom;
-        QSettings settings;
-        settings.setValue(SER_LOGDIRCHOICE, choice);
-        settings.setValue(SER_LOGCUSTOMDIR, custom);
-        refresh();
-        return tr("Logs already go to this folder");
-    }
-
-    if (!Path::prepareLogDir(dir)) {
-        return tr("Can't write to %1").arg(QDir::toNativeSeparators(dir));
-    }
-
-    // With no log file of our own (stderr redirected at launch) there is nothing to move now;
-    // the folder is still saved and used from the next launch.
-    const bool hadFile = !LogFile::currentPath().isEmpty();
-    if (hadFile && !LogFile::continueIn(dir)) {
-        return tr("Can't create a log file in %1").arg(QDir::toNativeSeparators(dir));
-    }
-    Path::setLogDir(dir);
-
-    m_LogDirChoice = choice;
-    m_CustomDir = custom;
-    QSettings settings;
-    settings.setValue(SER_LOGDIRCHOICE, choice);
-    settings.setValue(SER_LOGCUSTOMDIR, custom);
-
-    refresh();
-    return hadFile ? tr("Logging to this folder from now on · earlier logs stay where they were")
-                   : tr("Saved · used from the next launch");
 }

@@ -31,7 +31,6 @@ struct AppOverride
     // "docked" and "handheld" differ here as much as they do in resolution — so this is
     // worth overriding per profile. Exposed only in the host-profile UI: the value never
     // varies by game, and a per-game knob would just be somewhere for a stale value to hide.
-    bool hasMatchLink = false;  bool matchLinkSpeed = false; // StreamingPreferences::matchHostLinkSpeed
 
     // Whether to hold the launch screen until the host reports the game on screen, rather than
     // showing the stream as soon as there is a picture. Overridable at both levels, for two
@@ -39,7 +38,6 @@ struct AppOverride
     // can't be walked over to), and a game because a title that opens its own launcher never
     // puts a game window on screen, so there is nothing for the wait to end on. Absent =
     // inherit the level below.
-    bool hasWaitForGame = false;  bool waitForGame = false; // StreamingPreferences::waitForGameOnScreen
 
     // ⚠️ The two below are dependencies, not features: Frame pacing only means anything
     // with V-Sync on, and a window mode decides whether a session is in exclusive
@@ -96,8 +94,8 @@ struct AppOverride
     bool isEmpty() const
     {
         return !(hasResolution || hasFps || hasBitrate || hasHdr ||
-                 hasCodec || hasFramePacing || hasAudio || hasMatchLink ||
-                 hasWaitForGame || hasDisplayMode || hasVsync || hasFractionalVsync ||
+                 hasCodec || hasFramePacing || hasAudio ||
+                 hasDisplayMode || hasVsync || hasFractionalVsync ||
                  hasVrr || hasYuv444 || hasHostScale);
     }
 };

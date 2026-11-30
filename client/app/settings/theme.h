@@ -334,19 +334,6 @@ public:
     void setDarkFrom(int minutes);
     void setHold(bool on);
 
-    /**
-     * Asks Windows for the position again (at most every ten minutes), under Auto only.
-     * Settings calls it when the Interface tab is shown, so switching location on in Windows
-     * is picked up without a restart.
-     */
-    Q_INVOKABLE void refreshLocation();
-
-    /**
-     * The Home toggle (right stick click, T): the other theme. Under Dark or Light it sets the
-     * other mode; under System or Auto it holds the other theme until the next change, or
-     * drops the hold if the other theme is what the automatic choice says anyway.
-     */
-    Q_INVOKABLE void toggleLight();
     QColor ink()      const;
     QColor inkText()  const;
     QColor accentFill() const;
@@ -450,8 +437,6 @@ public:
     void setMode(int m);
     void setReduceAnimations(bool on);
     void setUnlockFrameRate(bool on);
-    // The display rate Unlock frame rate follows — UiAnimationDriver::screenHz(), 0 when unknown.
-    Q_INVOKABLE int interfaceRefreshHz() const;
     void setStartupAnimation(bool on);
     void setHostPageCovers(bool on);
     void setLibraryGrid(bool on);
@@ -471,21 +456,6 @@ public:
 
     /** WCAG contrast ratio of two opaque colours, 1..21 — what onColor() decides by. */
     qreal contrast(const QColor& a, const QColor& b) const;
-
-    /**
-     * The palette name of @p c ("Ion", "Ember"…), or an empty string for a colour the palette
-     * does not name — the pale row, or anything typed in the hex field. Callers show the hex
-     * code then.
-     */
-    Q_INVOKABLE QString accentName(const QColor& c) const;
-
-    /**
-     * Shows @p c as the accent WITHOUT saving it (7.0.0). The palette popup calls this as its
-     * cursor moves, so the whole interface previews the colour; it then either sets `accent`
-     * (which saves) or calls this again with the colour it started from. Without it every
-     * D-pad step through the palette would be a registry write.
-     */
-    Q_INVOKABLE void previewAccent(const QColor& c);
 
 signals:
     void changed();

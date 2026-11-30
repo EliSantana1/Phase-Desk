@@ -1559,34 +1559,6 @@ QString ComputerManager::codecTestSummary()
     return lines.join(QLatin1Char('\n'));
 }
 
-bool ComputerManager::setStreamTweakEnabled(QString uuid, bool enabled)
-{
-    if (uuid.isEmpty()) {
-        return false;
-    }
-
-    NvComputer* computer = nullptr;
-    {
-        QReadLocker lock(&m_Lock);
-        computer = m_KnownHosts.value(uuid);
-    }
-    if (computer == nullptr) {
-        return false;
-    }
-
-    {
-        QWriteLocker cLock(&computer->lock);
-        if (computer->streamTweakEnabled == enabled) {
-            return true;
-        }
-        computer->streamTweakEnabled = enabled;
-    }
-
-    saveHost(computer);
-    emit computerStateChanged(computer);
-    return true;
-}
-
 QString ComputerManager::generatePinString()
 {
     return QString::asprintf("%04u", QRandomGenerator::system()->bounded(10000));

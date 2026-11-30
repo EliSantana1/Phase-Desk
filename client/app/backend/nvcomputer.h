@@ -156,8 +156,8 @@ public:
     NvAddress remoteAddress;
     NvAddress ipv6Address;
     NvAddress manualAddress;
-    // The host's Tailscale (100.x) endpoint, learned from StreamTweak's TAILSCALE
-    // bridge command and stored on the host itself (no separate clone tile). Probed
+    // The host's Tailscale (100.x) endpoint, learned from the addresses it reports and
+    // stored on the host itself (no separate clone tile). Probed
     // by the poller as a fallback, so the active address becomes Tailscale when the
     // LAN path is unreachable (remote). Persisted; not overwritten by update().
     NvAddress tailscaleAddress;
@@ -204,23 +204,9 @@ public:
     // default live in ComputerModel (StageOpacityMin / StageOpacityDefault), not here.
     int stageOpacity = 0;
 
-    // Whether StreamLight may use the StreamTweak integration on this host: link matching,
-    // remote power and Windows Update, the PIN unlock, the last-session panel, store
-    // badges, host metrics, the launch curtain, session telemetry. Streaming is never
-    // affected either way.
-    //
-    // Per host and not global, because the answer differs per host: one global switch
-    // could not tell a StreamTweak host from a plain Sunshine box, so ON would leave the
-    // wake waiting on the wrong one and OFF would kill the features on the right one.
-    // Same reasoning and the same storage as the stage* fields above.
-    //
-    // Off for a newly discovered host. A host stored by an older build has no key at all,
-    // and that case is NOT the same as off — see the seed in the QSettings constructor.
-    bool streamTweakEnabled;
-
     // This client put the host to sleep or into hibernation (6.2.0) and has not woken it
     // since. While it is set NOTHING in StreamLight opens a connection to the host: no
-    // serverinfo polling, no bridge request, no follow-up of an mDNS answer. A sleeping NIC
+    // serverinfo polling, no follow-up of an mDNS answer. A sleeping NIC
     // with "wake on pattern match" on wakes for an incoming TCP SYN, so the first poll after
     // this device itself woke up used to wake the host with it (measured 19/09/2026, §77).
     // Cleared only by Wake. Persisted, so a restart of StreamLight does not wake it either.

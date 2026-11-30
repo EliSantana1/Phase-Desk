@@ -105,8 +105,6 @@ public:
     Q_INVOKABLE void resetGamepad(int action);
     Q_INVOKABLE int  gamepadConflict(int action, int buttonMask);
 
-    Q_INVOKABLE void resetAll();
-
 signals:
     void shortcutsChanged();
 

@@ -441,17 +441,6 @@ bool SdlInputHandler::isSystemKeyCaptureActive()
     return true;
 }
 
-void SdlInputHandler::setStreamWindowHidden(bool hidden)
-{
-    m_StreamWindowHidden = hidden;
-
-    // While the curtain is up the pad has to be polled even though nothing of ours holds the
-    // focus — the Qt window does. Put the user's own setting back afterwards rather than
-    // leaving it on, or alt-tabbing away mid-stream would keep driving the game.
-    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,
-                (hidden || m_BackgroundGamepad) ? "1" : "0");
-}
-
 void SdlInputHandler::sessionMenuTick()
 {
     m_SessionMenu->tick();
@@ -465,11 +454,6 @@ bool SdlInputHandler::sessionMenuAnimating() const
 void SdlInputHandler::sessionWindowModeChanged(bool fullScreen)
 {
     m_SessionMenu->windowModeChanged(fullScreen);
-}
-
-void SdlInputHandler::setUnlockMode(bool on)
-{
-    m_UnlockMode = on;
 }
 
 void SdlInputHandler::setCaptureActive(bool active)

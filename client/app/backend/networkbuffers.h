@@ -59,7 +59,6 @@ public:
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void apply();
-    Q_INVOKABLE void copyCommand();
 
 signals:
     void changed();

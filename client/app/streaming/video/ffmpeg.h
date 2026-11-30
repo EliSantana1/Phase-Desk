@@ -8,7 +8,6 @@
 
 #include "../bandwidth.h"
 #include "decoder.h"
-#include "settings/playtime.h"
 #include "incomingframetiming.h"
 #include "ffmpeg-renderers/renderer.h"
 #include "ffmpeg-renderers/pacer/pacer.h"
@@ -17,17 +16,6 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 }
-
-struct TelemetryWindowStats {
-    double  fpsAvg;
-    int     drops;
-    int     rttAvgMs;
-    int     jitterMs;    // RTT variance from LiGetEstimatedRttInfo
-    float   decodeAvgMs;
-    float   bitrateMbps;
-    float   hostLatencyAvgMs;  // host capture+encode latency (avg), 0 if not reported
-    float   hostLatencyMaxMs;  // host capture+encode latency (max), 0 if not reported
-};
 
 // One closed one-second window, as the per-host codec test reads it (streaming/codectester.h).
 struct CodecTestWindow {
@@ -61,27 +49,8 @@ public:
 
     virtual IFFmpegRenderer* getBackendRenderer();
 
-    /**
-     * Returns a snapshot of the last completed 1-second stats window.
-     * Thread-safe: protected by m_LastWndLock (SDL_SpinLock).
-     * Called from the Qt main thread by SessionTelemetrySampler.
-     */
-    TelemetryWindowStats getLastWindowStats() const;
-
     // The same window, with the counts the codec test needs. Thread-safe like the above.
     CodecTestWindow getCodecTestWindow() const;
-
-    /**
-     * The whole session's totals, not a one-second window — what the play-time record keeps
-     * about how the session went.
-     *
-     * Read once, from the main thread, after the input handler is gone and before the
-     * decoder is destroyed. It touches m_GlobalVideoStats without the spin lock on purpose:
-     * that member is only ever written from the decode path, which has already stopped by
-     * the time this is called. Taking m_LastWndLock here would suggest a protection it does
-     * not give, since the lock guards a different member.
-     */
-    PlaytimeSessionStats getSessionStats() const;
 
 private:
     enum class TestMode {

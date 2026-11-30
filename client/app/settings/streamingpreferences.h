@@ -204,12 +204,12 @@ public:
         OI_DECODE_TIME  = 1 << 8,
         OI_QUEUE_DELAY  = 1 << 9,
         OI_RENDER_TIME  = 1 << 10,
-        OI_HOST_METRICS = 1 << 12,  // the StreamTweak block
-        // ⚠️ Two retired bits, both cleared by reload() and neither to be reused: a new
-        // item sitting on either would arrive switched on for everyone who had the old
+        // ⚠️ Three retired bits, all cleared by reload() and none to be reused: a new
+        // item sitting on one would arrive switched on for everyone who had the old
         // one. Bit 11 was OI_PACING, the "Frame pacing:" line, removed in 5.2.0 —
         // upstream Moonlight has no such line and this one had stopped being able to
-        // say anything upstream would not. Bit 13 was OI_CADENCE, added in 5.1.2 and
+        // say anything upstream would not. Bit 12 was OI_HOST_METRICS, the StreamTweak
+        // block, removed with StreamTweak. Bit 13 was OI_CADENCE, added in 5.1.2 and
         // removed in the same release.
         //
         // ⚠️ The Cadence line is back in 5.6.0 on bit 14, NOT on its old bit 13 — reload()
@@ -219,7 +219,7 @@ public:
         // to reason about who might still have the old one set.
         OI_CADENCE      = 1 << 14,  // presentation cadence, queue depth, Present() wait
         OI_VRR          = 1 << 15,  // VRR pacing: smoothness and interval error, or why it is inactive (6.0.0)
-        OI_ALL          = ((1 << 16) - 1) & ~(1 << 11) & ~(1 << 13),
+        OI_ALL          = ((1 << 16) - 1) & ~(1 << 11) & ~(1 << 12) & ~(1 << 13),
 
         // The Default preset, the SAME for the card and the bar (8.3.0), and the only items
         // that are ever drawn red or turn the status dot red — see overlayWarnings() in
@@ -328,9 +328,6 @@ public:
     Q_PROPERTY(bool gamepadMouse MEMBER gamepadMouse NOTIFY gamepadMouseChanged)
     Q_PROPERTY(bool detectNetworkBlocking MEMBER detectNetworkBlocking NOTIFY detectNetworkBlockingChanged)
     Q_PROPERTY(bool autoReconnectNoVideo MEMBER autoReconnectNoVideo NOTIFY autoReconnectNoVideoChanged)
-    Q_PROPERTY(bool matchHostLinkSpeed MEMBER matchHostLinkSpeed NOTIFY matchHostLinkSpeedChanged)
-    Q_PROPERTY(bool waitForGameOnScreen MEMBER waitForGameOnScreen NOTIFY waitForGameOnScreenChanged)
-    Q_PROPERTY(bool clipboardSync MEMBER clipboardSync NOTIFY clipboardSyncChanged)
     Q_PROPERTY(bool shareClipboard MEMBER shareClipboard NOTIFY shareClipboardChanged)
     // The session button: the app icon over the session, opening the session menu.
     Q_PROPERTY(bool sessionButton MEMBER sessionButton NOTIFY sessionButtonChanged)
@@ -413,16 +410,6 @@ public:
     bool gamepadMouse;
     bool detectNetworkBlocking;
     bool autoReconnectNoVideo;
-    // Ask the host to match its wired link speed to this device before connecting.
-    bool matchHostLinkSpeed;
-    // Hold the launch screen until the host reports the game is on screen, instead of showing
-    // the stream as soon as there is a picture. Off by default — the opt-in is the wait, not
-    // the other way round. Overridable per host profile and per game.
-    bool waitForGameOnScreen;
-    // Share the clipboard with a StreamTweak host while streaming (6.3.0, §79). Off by default:
-    // a feature that moves data between machines must not switch itself on with an update.
-    // The host has its own switch, on by default.
-    bool clipboardSync;
     // Share clipboard text with the host during a session (its /actions/clipboard). On by
     // default: the host must still allow it for this computer.
     bool shareClipboard;
@@ -533,9 +520,6 @@ signals:
     void gamepadMouseChanged();
     void detectNetworkBlockingChanged();
     void autoReconnectNoVideoChanged();
-    void matchHostLinkSpeedChanged();
-    void waitForGameOnScreenChanged();
-    void clipboardSyncChanged();
     void shareClipboardChanged();
     void sessionButtonChanged();
     void showLocalCursorChanged();

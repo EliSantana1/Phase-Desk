@@ -190,7 +190,6 @@ macx {
 SOURCES += \
     backend/nvaddress.cpp \
     backend/linkspeed.cpp \
-    backend/linkmatcher.cpp \
     backend/powerstatus.cpp \
     backend/windowmove.cpp \
     backend/windowchrome.cpp \
@@ -202,7 +201,6 @@ SOURCES += \
     backend/pyrowavetest.cpp \
     backend/pyrowaveudpprobe.cpp \
     backend/gradientimage.cpp \
-    backend/launchgate.cpp \
     backend/codectest.cpp \
     streaming/launchcurtain.cpp \
     streaming/codectester.cpp \
@@ -240,21 +238,16 @@ SOURCES += \
     streaming/input/mouse.cpp \
     streaming/input/reltouch.cpp \
     streaming/session.cpp \
-    streaming/clipboardsync.cpp \
     streaming/hostclipboard.cpp \
     streaming/wayland/pdactivate.cpp \
     gui/sessionwindows.cpp \
     gui/windowscale.cpp \
     backend/sessionlink.cpp \
-    streaming/clipboardcrypto.cpp \
     streaming/audio/audio.cpp \
     streaming/audio/renderers/sdlaud.cpp \
     gui/computermodel.cpp \
     gui/appmodel.cpp \
-    StreamTweakBridge.cpp \
-    HostMetricsPoller.cpp \
     singleinstance.cpp \
-    SessionTelemetrySampler.cpp \
     TailscaleManager.cpp \
     streaming/bandwidth.cpp \
     streaming/streamutils.cpp \
@@ -275,7 +268,6 @@ HEADERS += \
     backend/nvaddress.h \
     backend/pdnetwork.h \
     backend/linkspeed.h \
-    backend/linkmatcher.h \
     backend/powerstatus.h \
     backend/windowmove.h \
     backend/windowchrome.h \
@@ -288,12 +280,10 @@ HEADERS += \
     backend/pyrowaveudpprobe.h \
     logfile.h \
     backend/gradientimage.h \
-    backend/launchgate.h \
     backend/codectest.h \
     streaming/launchcurtain.h \
     streaming/codectester.h \
     backend/nvapp.h \
-    backend/librarysearch.h \
     cli/pair.h \
     settings/compatfetcher.h \
     settings/mappingfetcher.h \
@@ -323,21 +313,16 @@ HEADERS += \
     streaming/input/dualsensetriggers.h \
     ../third-party/saxense/packet.h \
     streaming/session.h \
-    streaming/clipboardsync.h \
     streaming/hostclipboard.h \
     streaming/wayland/pdactivate.h \
     gui/sessionwindows.h \
     gui/windowscale.h \
     backend/sessionlink.h \
-    streaming/clipboardcrypto.h \
     streaming/audio/renderers/renderer.h \
     streaming/audio/renderers/sdl.h \
     gui/computermodel.h \
     gui/appmodel.h \
-    StreamTweakBridge.h \
-    HostMetricsPoller.h \
     singleinstance.h \
-    SessionTelemetrySampler.h \
     TailscaleManager.h \
     streaming/video/decoder.h \
     streaming/vrrratepolicy.h \

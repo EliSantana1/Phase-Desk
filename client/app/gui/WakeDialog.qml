@@ -12,7 +12,6 @@ PdDialog {
     property var  stepMs: [-1, -1, -1]
     property var  stepResult: ["", "", ""]
     property real nowMs: 0
-    property bool waitForStreamTweak: false      // kept for callers; unused
     signal cancelled()
     readonly property bool failed: stepResult.indexOf("fail") >= 0
     readonly property var _steps: [qsTr("Wake signal sent"), qsTr("Computer online")]

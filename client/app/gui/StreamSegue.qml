@@ -41,30 +41,8 @@ Item {
     property bool isResume : false
     property bool quitAfter : false
 
-    // Host link-speed matching (4.6.0). While the host renegotiates, linkMatchDetail holds
-    // the change ("2.5 Gbps → 1 Gbps") and the main line says what's happening; afterwards
-    // it is cleared, and linkWarning — if the attempt failed — is shown in its place while
-    // the launch carries on regardless.
-    property string linkMatchDetail : ""
-    property string linkWarning : ""
-
-    // A launch that is past the usual span without the host reporting a game on screen —
-    // the shape of a title that opens its own launcher, where no game window is ever coming.
-    // Set by launchSlowTimer, cleared by anything that ends the wait.
-    property bool _launchSlow : false
-
-    // Is this launch holding the stream back at all? Everything that talks about the wait —
-    // the B prompt, the "taking longer than usual" line — is silent when it isn't, or it
-    // describes a wait that is not happening.
-    readonly property bool _waiting : session ? session.waitsForGame : false
-
     // ── The way out, and when it is worth offering ────────────────────────────
-    // Bindings rather than imperative visible= assignments, because in unlock mode the hint
-    // has to disappear by itself the moment the PIN pad takes over. Which device each prompt
-    // is drawn for is ActionHint's business, not this screen's.
     property bool _revealed : false
-
-    readonly property bool _exitHintOn: !_revealed && _waiting
 
     // "Give up" is worth offering on every launch, not only the ones holding a picture back:
     // the launches that need it most are the ones where nothing arrives at all. Held back a
@@ -73,23 +51,10 @@ Item {
     readonly property bool _giveUpHintOn:
         !_revealed && !_cancelRequested && _cancelHintOn
 
-    function linkMatchStage(detail)
+    // The session has begun the launch (Session.beginLaunch): start the connection.
+    function launchReady()
     {
-        linkMatchDetail = detail
-    }
-
-    function linkMatchFinished(changed, warning)
-    {
-        linkMatchDetail = ""
-        linkWarning = warning
-        // Only now does anything touch the network: the adapter has settled (or we gave up),
-        // so the launch can't be cut off by a renegotiation half-way through.
-        //
-        // 7.0.0: and not before the screen has gone black. session.initialize() runs on the GUI
-        // thread and stalls it for a moment; on a black screen that is invisible, in the middle
-        // of the fade it was a stutter. _atBlack() starts the loader if this came first.
-        _linkReady = true
-        if (_black) streamLoader.active = true
+        streamLoader.active = true
     }
 
     // How many transparent auto-retries remain for a transient "no video from
@@ -141,9 +106,7 @@ Item {
     // later cannot leave the hint on screen behind whatever comes next.
     function _endLaunchWait()
     {
-        launchSlowTimer.stop()
         cancelHintTimer.stop()
-        _launchSlow = false
     }
 
     // ── Giving up on a launch ─────────────────────────────────────────────────
@@ -209,16 +172,8 @@ Item {
         // — see the note in the loader below for why it is only now and not earlier.
         SdlGamepadKeyNavigation.disable()
 
-        // Nothing is hidden here any more. The stream has begun, but the host is still
-        // opening the game and what it is sending meanwhile is a desktop mid-reconfiguration
-        // — so this screen stays exactly as it is, and the stream window (created hidden)
-        // waits behind it. streamWindowRevealed() is what ends this screen.
-        //
-        // Only armed when this launch is actually waiting: with the wait off the reveal comes
-        // on the first frame, and "taking longer than usual" would be describing a wait that
-        // isn't happening — it would only ever appear on a host that has failed to send a
-        // picture at all, where it points at the wrong thing.
-        if (_waiting) launchSlowTimer.start()
+        // The stream has begun; streamWindowRevealed() ends this screen once the first
+        // picture is on screen.
     }
 
     function streamWindowRevealed()
@@ -374,11 +329,6 @@ Item {
             if (shell && shell.notice) {
                 if (session.hostAppStillRunning())
                     shell.notice(qsTr("%1 is still running on the host").arg(appName), 6000)
-                // The host said the game ended. The streaming server can be wrong about that
-                // (an app it could not close): StreamTweak is asked a few seconds
-                // from now, and AppShell says so if the game is still there.
-                else if (shell.checkGameAfterQuit)
-                    shell.checkGameAfterQuit(session.hostUuid(), appName)
             }
         }
 
@@ -551,8 +501,7 @@ Item {
         session.quitStarting.connect(quitStarting)
         session.sessionFinished.connect(sessionFinished)
         session.readyForDeletion.connect(sessionReadyForDeletion)
-        session.linkMatchStage.connect(linkMatchStage)
-        session.linkMatchFinished.connect(linkMatchFinished)
+        session.launchReady.connect(launchReady)
 
         // Ensure the SystemProperties async thread is finished,
         // since it may currently be using the SDL video subsystem
@@ -564,13 +513,9 @@ Item {
             session.curtain.setCover(boxArt)
         }
 
-        // Ask the host to match its link speed to ours *before* the loader runs, because
-        // that's what calls session.initialize()/start(). Changing the adapter afterwards
-        // would drop the link mid-handshake — the mistake the whole 4.6.0/8.1.0 pair exists
-        // to undo. linkMatchFinished() sets streamLoader.active, and it always fires: on a
-        // host that doesn't support it, on Wi-Fi, on failure, immediately when nothing is
-        // needed. Connected above, so a synchronous "nothing to do" still gets through.
-        session.beginLinkMatch()
+        // Begins the launch; launchReady() (connected above) then starts the loader, which is
+        // what calls session.initialize()/start().
+        session.beginLaunch()
     }
 
     Timer {
@@ -604,26 +549,6 @@ Item {
             stageText = qsTr("Still waiting for the host to answer…")
             streamSegue._hostSlow = true
         }
-    }
-
-    Timer {
-        id: launchSlowTimer
-
-        // From connectionStarted, because that is when the host begins opening the game —
-        // the question this answers is "is the game coming?", and counting from anything
-        // earlier would expire before it could be asked. Every healthy launch measured
-        // reaches the host's "ready" between 9 and 27 s and reveals itself, and the host
-        // gives up at 90 s, so this lands after a normal launch is already gone and long
-        // before the wait ends on its own.
-        //
-        // 7.0.2: 20 s is now only the bar for a game never launched on this host. Each launch
-        // that reaches the game records how long the host took, and the bar becomes the
-        // slowest recent one plus a quarter (Session.slowLaunchAfterMs) — Gears of War: E-Day's
-        // anti-cheat takes ~71 s, and was "taking longer than usual" on every good launch.
-        // Counted from here, a second or two after the host's own clock started: late, never
-        // early.
-        interval: streamSegue.session ? streamSegue.session.slowLaunchAfterMs : 20000
-        onTriggered: streamSegue._launchSlow = true
     }
 
     Timer {
@@ -667,7 +592,7 @@ Item {
 
         onLoaded: {
             // ⚠️ GUI gamepad navigation is NOT stopped here — it is deferred to
-            // connectionStarted(), for every launch and not just the unlock one.
+            // connectionStarted(), for every launch.
             //
             // Nothing pumps SDL between here and there: the session's own event loop only
             // starts once the connection is up, so stopping GUI navigation now leaves the pad
@@ -722,9 +647,8 @@ Item {
     }
 
     // ── The connecting screen (Phase Desk) ───────────────────────────────────────────────
-    // Session.curtain reports the stage, title, detail and any warning; this screen only
-    // shows them. The stream window is created hidden and appears once the host says the
-    // session is on screen.
+    // Session.curtain reports the stage and the title; this screen only shows them. The
+    // stream window takes over once its first picture is on screen.
     readonly property var _c: streamSegue.session ? streamSegue.session.curtain : null
     property int    _stage: 0
     property string _hostName: ""
@@ -739,21 +663,14 @@ Item {
     property bool   _contentShown: true
     readonly property string _status: _override !== "" ? _override
                                     : (_c && _c.title !== "") ? _c.title : stageText
-    readonly property var _segments: _waiting ? [qsTr("Connect"), qsTr("Start"), qsTr("Show")]
-                                              : [qsTr("Connect"), qsTr("Start")]
-    readonly property string _warning: _c && _c.warning !== "" ? _c.warning
-                                     : linkWarning !== ""      ? linkWarning
-                                     : _launchSlow             ? qsTr("Taking longer than usual")
-                                     : _hostSlow               ? qsTr("Still waiting for the computer to answer")
-                                     : ""
-    readonly property bool _stalled: _c ? _c.stalled === true : false
+    readonly property var _segments: [qsTr("Connect"), qsTr("Start")]
+    readonly property string _warning: _hostSlow ? qsTr("Still waiting for the computer to answer") : ""
 
     // No entrance animation: the screen is simply there, and the session starts at once.
     property string entrance: "cross"
     readonly property int entranceHoldMs: 0
     Component.onCompleted: stackView.entranceHoldMs = 0
     property bool _black: true
-    property bool _linkReady: false
     property bool _riseAfterInit: false
     function _beginEntrance() {}
     function _startRise() {}
@@ -829,7 +746,7 @@ Item {
                         color: pc.lineSoft
                         Rectangle {
                             height: parent.height; radius: 2
-                            color: streamSegue._stalled && now ? pc.danger : pc.accent
+                            color: pc.accent
                             width: done ? parent.width : (now ? parent.width * pulse.p : 0)
                         }
                     }
@@ -860,14 +777,6 @@ Item {
             text: streamSegue._status
             font.family: pc.sans; font.pixelSize: 14; color: pc.text2
         }
-        Text {
-            width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.WordWrap
-            visible: text !== ""
-            text: streamSegue._c ? streamSegue._c.detail : ""
-            font.family: pc.mono; font.pixelSize: 12; color: pc.text3
-        }
         Rectangle {
             visible: streamSegue._warning !== ""
             width: parent.width; height: warnT.implicitHeight + 16; radius: 4
@@ -880,10 +789,8 @@ Item {
         Row {
             anchors.horizontalCenter: parent.horizontalCenter
             spacing: 8
-            visible: streamSegue._exitHintOn || streamSegue._giveUpHintOn
+            visible: streamSegue._giveUpHintOn
             SButton { visible: streamSegue._giveUpHintOn; text: qsTr("Cancel"); onClicked: streamSegue._cancelLaunch() }
-            SButton { visible: streamSegue._exitHintOn; primary: true; text: qsTr("Show Now")
-                      onClicked: if (streamSegue.session) streamSegue.session.revealStreamWindow(true) }
         }
     }
 }
