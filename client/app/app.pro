@@ -196,6 +196,7 @@ SOURCES += \
     backend/uisound.cpp \
     backend/uianimationdriver.cpp \
     backend/logsandcache.cpp \
+    backend/appupdate.cpp \
     backend/windowslocation.cpp \
     backend/signinlaunch.cpp \
     backend/pyrowavetest.cpp \
@@ -274,6 +275,7 @@ HEADERS += \
     backend/uisound.h \
     backend/uianimationdriver.h \
     backend/logsandcache.h \
+    backend/appupdate.h \
     backend/windowslocation.h \
     backend/signinlaunch.h \
     backend/pyrowavetest.h \
@@ -744,5 +746,5 @@ DEFINES += VERSION_STR=\\\"$$cat(version.txt)\\\"
 # Those three are the whole list: main.cpp, backend/systemproperties.cpp and
 # backend/appupdate.cpp are the only compiled files that use VERSION_STR. A
 # stale appupdate.obj is the quieter failure of the three: the version shown is
-# right, while the self-update compares against the old one and offers (or
+# right, while the update notice compares against the old one and offers (or
 # hides) the wrong update.

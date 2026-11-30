@@ -3,9 +3,9 @@
 set(PHASE_DESK_PRODUCT_NAME "Phase Desk Host")
 set(SUNSHINE_PUBLISHER_NAME "Phase Desk developers"
         CACHE STRING "The name of the publisher (not developer) of the application.")
-set(SUNSHINE_PUBLISHER_WEBSITE "https://phasedesk.invalid"
+set(SUNSHINE_PUBLISHER_WEBSITE "https://github.com/EliSantana1/Phase-Desk"
         CACHE STRING "The URL of the publisher's website.")
-set(SUNSHINE_PUBLISHER_ISSUE_URL "https://phasedesk.invalid"
+set(SUNSHINE_PUBLISHER_ISSUE_URL "https://github.com/EliSantana1/Phase-Desk/issues"
         CACHE STRING "The URL of the publisher's support site or issue tracker.
         If you provide a modified version of Sunshine, we kindly request that you use your own url.")
 

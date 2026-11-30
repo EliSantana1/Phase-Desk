@@ -58,6 +58,7 @@
 #include "path.h"
 #include "logfile.h"
 #include "backend/logsandcache.h"
+#include "backend/appupdate.h"
 #include "backend/signinlaunch.h"
 #include "backend/pyrowavetest.h"
 #include "storereset.h"
@@ -1224,6 +1225,11 @@ int main(int argc, char *argv[])
                                       [](QQmlEngine* qmlEngine, QJSEngine*) -> QObject* {
                                           return UiSound::get(qmlEngine);
                                       });
+    qmlRegisterSingletonType<AppUpdate>("AppUpdate", 1, 0,
+                                        "AppUpdate",
+                                        [](QQmlEngine* qmlEngine, QJSEngine*) -> QObject* {
+                                            return AppUpdate::get(qmlEngine);
+                                        });
     qmlRegisterSingletonType<LogsAndCache>("LogsAndCache", 1, 0,
                                            "LogsAndCache",
                                            [](QQmlEngine* qmlEngine, QJSEngine*) -> QObject* {

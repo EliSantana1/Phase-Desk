@@ -15,7 +15,7 @@ pkgrel=1
 epoch=2  # above the earlier 1:2.17.3.pdh1 builds
 pkgdesc="Phase Desk Host"
 arch=('x86_64' 'aarch64')
-url="https://phasedesk.invalid"
+url="https://github.com/EliSantana1/Phase-Desk"
 license=('GPL-3.0-only')
 
 # CUDA 12.9 supports GCC through 14 and retains GTX 10-series support.

@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import AppUpdate 1.0
 
 // Phase Desk: the window's content. Three pages and nothing else:
 //   0  Computers   (PhaseHome — the list of computers, and every dialog that acts on one)
@@ -127,7 +128,7 @@ FocusScope {
     Rectangle {
         id: noticeBox
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom; anchors.bottomMargin: 24
+        anchors.bottom: parent.bottom; anchors.bottomMargin: updateBar.visible ? updateBar.height + 36 : 24
         width: Math.min(noticeText.implicitWidth + 32, parent.width - 32)
         height: noticeText.implicitHeight + 20
         radius: 6
@@ -144,5 +145,40 @@ FocusScope {
             color: c.floor
         }
         Timer { id: noticeTimer; onTriggered: noticeBox.opacity = 0 }
+    }
+
+    // ── Update notice (AppUpdate: a newer Phase Desk release on GitHub) ─────────────────
+    Component.onCompleted: AppUpdate.check()
+    component UpdBtn: Rectangle {
+        id: ub
+        property string text: ""
+        property bool primary: false
+        signal clicked()
+        height: 32; width: ubT.implicitWidth + 24; radius: 4
+        color: primary ? c.accent : c.card
+        border.width: primary ? 0 : 1; border.color: ubMa.containsMouse ? c.text : c.control
+        Text { id: ubT; anchors.centerIn: parent; text: ub.text; font.family: c.sans; font.pixelSize: 13; font.weight: Font.Medium; color: ub.primary ? c.textOnAccent : c.text }
+        MouseArea { id: ubMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.ArrowCursor; onClicked: ub.clicked() }
+        Accessible.role: Accessible.Button
+        Accessible.name: text
+    }
+    Rectangle {
+        id: updateBar
+        visible: AppUpdate.available !== "" && appShell.currentPage === 0
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 24
+        width: Math.min(updRow.implicitWidth + 32, parent.width - 32)
+        height: 52; radius: 6
+        color: c.card; border.color: c.line; border.width: 1
+        Row {
+            id: updRow
+            anchors.centerIn: parent
+            spacing: 10
+            Text { text: qsTr("Phase Desk %1 is available").arg(AppUpdate.available); anchors.verticalCenter: parent.verticalCenter
+                   rightPadding: 6; font.family: c.sans; font.pixelSize: 14; color: c.text }
+            UpdBtn { text: qsTr("Download"); primary: true; anchors.verticalCenter: parent.verticalCenter; onClicked: AppUpdate.openDownload() }
+            UpdBtn { text: qsTr("Ignore This Version"); anchors.verticalCenter: parent.verticalCenter; onClicked: AppUpdate.ignore() }
+            UpdBtn { text: qsTr("Not Now"); anchors.verticalCenter: parent.verticalCenter; onClicked: AppUpdate.dismiss() }
+        }
     }
 }

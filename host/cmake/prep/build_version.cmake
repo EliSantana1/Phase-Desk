@@ -24,10 +24,11 @@ if(DEFINED ENV{TAG})
     set(GITHUB_TAG $ENV{TAG})
 endif()
 
-# Allow forks / CI to override which GitHub repo is used for update checks.
-# Cache variables can be provided via -DSUNSHINE_REPO_OWNER=... or -DSUNSHINE_REPO_NAME=...
-set(SUNSHINE_REPO_OWNER "" CACHE STRING "GitHub repo owner for update checks")
-set(SUNSHINE_REPO_NAME "" CACHE STRING "GitHub repo name for update checks")
+# The GitHub repo used for update checks (Phase Desk's releases). Forks can point it elsewhere
+# with -DSUNSHINE_REPO_OWNER=... and -DSUNSHINE_REPO_NAME=..., or turn the checks off with an
+# empty owner.
+set(SUNSHINE_REPO_OWNER "EliSantana1" CACHE STRING "GitHub repo owner for update checks")
+set(SUNSHINE_REPO_NAME "Phase-Desk" CACHE STRING "GitHub repo name for update checks")
 
 # Allow environment variables to override the cache values (useful in CI)
 if(DEFINED ENV{SUNSHINE_REPO_OWNER})

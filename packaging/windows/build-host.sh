@@ -34,7 +34,8 @@ build_one() {
       -DBUILD_DOCS=OFF -DBUILD_TESTS=ON -DSUNSHINE_ENABLE_WEBRTC=OFF -DSUNSHINE_WINDOWS_DOTNET_COMPONENTS=OFF \
       -DZLIB="$W/sysroot/$sysroot/bin/zlib1.dll" -DBUILD_VERSION="$VERSION" "${USBIP[@]}" > "$B/configure.log" 2>&1 || { tail -20 "$B/configure.log"; return 1; }
   else
-    cmake -DBUILD_VERSION="$VERSION" "${USBIP[@]}" "$B" > "$B/configure.log" 2>&1 || { tail -20 "$B/configure.log"; return 1; }
+    # -U: the update repository comes from build_version.cmake, not from an older cache.
+    cmake -USUNSHINE_REPO_OWNER -USUNSHINE_REPO_NAME -DBUILD_VERSION="$VERSION" "${USBIP[@]}" "$B" > "$B/configure.log" 2>&1 || { tail -20 "$B/configure.log"; return 1; }
   fi
   # The VERSIONINFO revision counts from the commit time, so a new commit restarts it; the
   # cache from the previous commit would otherwise be refused as "from the future".

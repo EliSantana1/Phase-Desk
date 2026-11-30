@@ -138,6 +138,11 @@ export function apiNightlyMetadata(release: UpdateRelease): Record<string, unkno
   } catch { return undefined; }
 }
 
+// The architecture part of a Phase Desk Host Windows installer's name.
+function windowsArch(architecture: string): string {
+  return architecture === 'aarch64' ? 'arm64' : 'x64';
+}
+
 export function completeRelease(
   release: UpdateRelease,
   platform = 'windows',
@@ -152,10 +157,13 @@ export function completeRelease(
     return false;
   const packageAvailable =
     platform === 'windows'
-      ? asset(release, 'VibepolloSetup.exe') ||
+      ? // Phase Desk Host installers, as in update_release.h.
+        asset(release, `Phase-Desk-Host-windows-${windowsArch(architecture)}-setup.exe`) ||
         (!isDailyTag(release.tag_name) &&
-          (asset(release, `VibepolloSetup-v${release.tag_name.replace(/^v/, '')}.exe`) ||
-            asset(release, `VibepolloSetup-${release.tag_name.replace(/^v/, '')}.exe`)))
+          asset(
+            release,
+            `Phase-Desk-Host-${release.tag_name.replace(/^v/, '')}-windows-${windowsArch(architecture)}-setup.exe`,
+          ))
       : platform === 'macos'
         ? architecture === 'aarch64'
           ? asset(release, 'Phase Desk Host-macOS-arm64.dmg')

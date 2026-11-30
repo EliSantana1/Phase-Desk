@@ -19,7 +19,11 @@ static_assert([] {
 using nlohmann::json;
 std::string platform_package() {
 #ifdef _WIN32
-  return "VibepolloSetup.exe";
+#if defined(_M_ARM64) || defined(__aarch64__)
+  return "Phase-Desk-Host-windows-arm64-setup.exe";
+#else
+  return "Phase-Desk-Host-windows-x64-setup.exe";
+#endif
 #elif defined(__APPLE__)
 #if defined(__aarch64__) || defined(__arm64__)
   return "Phase Desk Host-macOS-arm64.dmg";
@@ -196,14 +200,18 @@ int main() {
   assert(select(json::array({invalid_revision}),"2.0.0",true).is_null());
   auto published=release("2.0.0");
 #ifdef _WIN32
-  published["assets"][0]["name"]="VibepolloSetup-v2.0.0.exe";
+#if defined(_M_ARM64) || defined(__aarch64__)
+  published["assets"][0]["name"]="Phase-Desk-Host-2.0.0-windows-arm64-setup.exe";
+#else
+  published["assets"][0]["name"]="Phase-Desk-Host-2.0.0-windows-x64-setup.exe";
+#endif
 #endif
   assert(select(json::array({published}),"1.18.4-stable.4",false)["tag_name"]=="2.0.0");
   auto wrong_platform=release("9.0.0");
 #ifdef _WIN32
   wrong_platform["assets"][0]["name"]="vibepollo-fixture-x86_64.pkg.tar.zst";
 #else
-  wrong_platform["assets"][0]["name"]="VibepolloSetup.exe";
+  wrong_platform["assets"][0]["name"]="Phase-Desk-Host-windows-x64-setup.exe";
 #endif
   assert(select(json::array({wrong_platform}),"1.0.0",true).is_null());
 #ifndef _WIN32
