@@ -745,10 +745,12 @@ int main(int argc, char *argv[]) {
     *schedule_periodic = [schedule_periodic]() {
       update::periodic();
       if (config::sunshine.update_check_interval_seconds > 0) {
-        task_pool.pushDelayed(*schedule_periodic, std::chrono::seconds(config::sunshine.update_check_interval_seconds));
+        task_pool.pushDelayed(*schedule_periodic, update::retry_interval);
       }
     };
-    task_pool.pushDelayed(*schedule_periodic, std::chrono::seconds(config::sunshine.update_check_interval_seconds));
+    // Runs every few minutes: trigger_check() itself waits the full interval after a
+    // successful check and only retry_interval after a failed one.
+    task_pool.pushDelayed(*schedule_periodic, update::retry_interval);
   }
 #endif
 

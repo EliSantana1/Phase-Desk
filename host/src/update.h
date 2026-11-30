@@ -13,6 +13,9 @@
 #include <vector>
 
 namespace update {
+  /// How soon a failed check is tried again, and how often periodic() runs.
+  inline constexpr std::chrono::seconds retry_interval {300};
+
   struct asset_info_t {
     std::string name;  ///< Asset filename
     std::string download_url;  ///< Direct download URL
@@ -41,6 +44,7 @@ namespace update {
     release_info_t latest_prerelease;  ///< Latest prerelease info (if enabled)
     std::chrono::steady_clock::time_point last_check_time;  ///< Last time we checked
     std::atomic<bool> check_in_progress {false};  ///< True while a check is running
+    std::atomic<bool> last_check_ok {false};  ///< False until a check succeeds; failed checks retry sooner
   };
 
   extern state_t state;

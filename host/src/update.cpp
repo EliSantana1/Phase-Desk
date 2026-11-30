@@ -182,6 +182,7 @@ namespace update {
     });
     try {
       state.last_check_time = std::chrono::steady_clock::now();
+      state.last_check_ok = false;
       // Fetch releases list once and compute latest stable/prerelease
       BOOST_LOG(info) << "Update check: querying GitHub releases from repo "sv
                       << SUNSHINE_REPO_OWNER << '/' << SUNSHINE_REPO_NAME;
@@ -228,6 +229,7 @@ namespace update {
       system_tray::update_available_changed();
 #endif
       state.last_check_time = std::chrono::steady_clock::now();
+      state.last_check_ok = true;
 
       if (!any.is_null()) {
         notify_new_version(any.value("tag_name", ""), any.value("prerelease", false));
@@ -252,7 +254,9 @@ namespace update {
     if (!force) {
       auto now = std::chrono::steady_clock::now();
       auto since_last = std::chrono::duration_cast<std::chrono::seconds>(now - state.last_check_time);
-      if (since_last < std::chrono::seconds(config::sunshine.update_check_interval_seconds)) {
+      auto wait = std::chrono::seconds(config::sunshine.update_check_interval_seconds);
+      if (!state.last_check_ok) wait = std::min(wait, retry_interval);
+      if (since_last < wait) {
         BOOST_LOG(info) << "Update check trigger throttled: last ran "sv << since_last.count() << "s ago (interval="sv << config::sunshine.update_check_interval_seconds << 's' << ')';
         return;
       }

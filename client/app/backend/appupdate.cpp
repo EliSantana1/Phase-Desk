@@ -366,6 +366,12 @@ void AppUpdate::flatpakProgress(const QVariantMap& info)
     env.beginMapEntry();
     env << QStringLiteral("PD_AFTER_UPDATE") << QStringLiteral("1");
     env.endMapEntry();
+    // On the same display as this one.
+    if (qEnvironmentVariableIsSet("WAYLAND_DISPLAY")) {
+        env.beginMapEntry();
+        env << QStringLiteral("WAYLAND_DISPLAY") << qEnvironmentVariable("WAYLAND_DISPLAY");
+        env.endMapEntry();
+    }
     env.endMap();
     QDBusMessage spawn = QDBusMessage::createMethodCall(kPortal, kPortalPath, kPortal, QStringLiteral("Spawn"));
     spawn << bytes(QDir::homePath()) << QVariant::fromValue(argv) << QVariant::fromValue(fds)
