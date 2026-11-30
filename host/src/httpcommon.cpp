@@ -155,21 +155,24 @@ namespace {
       return false;
     }
 #if defined(_WIN32)
-    std::call_once(windows_ca_once, load_windows_root_store);
-
-  #if defined(CURLOPT_SSL_OPTIONS) && defined(CURLSSLOPT_NATIVE_CA)
-    CURLcode native_res = curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
-    if (native_res == CURLE_OK) {
+    // Let Windows check the certificate itself: its chain engine downloads a root or
+    // intermediate certificate it does not have yet, as browsers rely on. A CA file or blob
+    // makes libcurl check against that fixed list instead, which fails until Windows happens
+    // to download the root for some other program. (CURLOPT_* are enum values, not macros:
+    // these checks must use the version number, not #if defined.)
+  #if LIBCURL_VERSION_NUM >= 0x074700  // 7.71.0: CURLSSLOPT_NATIVE_CA
+    if (curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, (long) CURLSSLOPT_NATIVE_CA) == CURLE_OK) {
       return true;
     }
   #endif
 
+    std::call_once(windows_ca_once, load_windows_root_store);
     if (!windows_ca_loaded) {
       BOOST_LOG(warning) << "Windows root certificate bundle not available for HTTPS requests";
       return false;
     }
 
-  #if defined(CURLOPT_CAINFO_BLOB)
+  #if LIBCURL_VERSION_NUM >= 0x074D00  // 7.77.0: CURLOPT_CAINFO_BLOB
     curl_blob blob;
     blob.data = const_cast<char *>(windows_ca_bundle.data());
     blob.len = windows_ca_bundle.size();

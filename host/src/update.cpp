@@ -93,12 +93,10 @@ namespace update {
       if (curl_easy_getinfo(curl, CURLINFO_SSL_VERIFYRESULT, &verify_result) == CURLE_OK && verify_result != 0) {
         BOOST_LOG(error) << "TLS verification result code: "sv << verify_result;
       }
-#ifdef CURLINFO_OS_ERRNO
       long os_err = 0;
       if (curl_easy_getinfo(curl, CURLINFO_OS_ERRNO, &os_err) == CURLE_OK && os_err != 0) {
         BOOST_LOG(error) << "OS-level error code: "sv << os_err;
       }
-#endif
       curl_slist_free_all(headers);
       curl_easy_cleanup(curl);
       return false;
@@ -346,12 +344,18 @@ namespace update {
         curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_to_file);
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, file);
+        char errbuf[CURL_ERROR_SIZE] = {0};
+        curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errbuf);
         const CURLcode result = curl_easy_perform(curl);
         ok = result == CURLE_OK;
-        if (!ok) BOOST_LOG(warning) << "Update: download failed: "sv << curl_easy_strerror(result);
+        if (!ok) BOOST_LOG(warning) << "Update: download failed: "sv << curl_easy_strerror(result) << (errbuf[0] ? " ("s + errbuf + ')' : ""s);
         curl_easy_cleanup(curl);
       }
       std::fclose(file);
+      if (!ok) {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+      }
       return ok;
     }
 
