@@ -2765,10 +2765,6 @@ namespace platf {
 
         if (!fb->handles[0]) {
           BOOST_LOG(error) << "Couldn't get handle for DRM Framebuffer ["sv << plane->fb_id << "]: Probably not permitted"sv;
-#if defined(SUNSHINE_BUILD_FLATPAK) || defined(SUNSHINE_BUILD_APPIMAGE)
-          BOOST_LOG((config::video.capture == "kms") ? fatal : error)
-            << "AppImage and Flatpak do not support KMS capture. Use another capture method."sv;
-#endif
           break;
         }
 

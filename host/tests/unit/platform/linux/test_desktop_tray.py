@@ -720,8 +720,6 @@ class TrayPackagingTests(unittest.TestCase):
                 'set(PROJECT_FQDN "io.github.Nonary.vibepollo")\n'
                 f'include("{ROOT}/cmake/packaging/linux_desktop_tray.cmake")\n')
             for options, installed in (([], True), (["-DSUNSHINE_TRAY=0"], False),
-                                       (["-DSUNSHINE_BUILD_APPIMAGE=ON"], False),
-                                       (["-DSUNSHINE_BUILD_FLATPAK=ON"], False),
                                        (["-DSUNSHINE_BUILD_STEAMOS=ON"], False)):
                 index = len(list(base.glob("build*")))
                 build, stage = base / f"build{index}", base / f"stage{index}"

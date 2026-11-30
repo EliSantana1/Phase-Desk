@@ -85,276 +85,267 @@ if(SUNSHINE_BUILD_STEAMOS)
     return()
 endif()
 
-if(${SUNSHINE_BUILD_APPIMAGE} OR ${SUNSHINE_BUILD_FLATPAK})
-    install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/60-sunshine.rules"
-            DESTINATION "${SUNSHINE_ASSETS_DIR}/udev/rules.d")
-    install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/60-sunshine.conf"
-            DESTINATION "${SUNSHINE_ASSETS_DIR}/modules-load.d")
-    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/app-${PROJECT_FQDN}.service"
-            DESTINATION "${SUNSHINE_ASSETS_DIR}/systemd/user")
-else()
-    find_package(Systemd)
-    find_package(Udev)
+find_package(Systemd)
+find_package(Udev)
 
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        include("${CMAKE_CURRENT_LIST_DIR}/linux_desktop_tray.cmake")
-        # The incoming installer extracts this compatibility step before old
-        # ALPM hooks run; it cannot depend on an already installed new helper.
-        install(FILES "${CMAKE_SOURCE_DIR}/scripts/linux/migrations/upgrade-2.0-lifecycle.sh"
-                "${CMAKE_SOURCE_DIR}/scripts/linux/migrations/upgrade-2.0.1-lifecycle.sh"
-                "${CMAKE_SOURCE_DIR}/scripts/linux/migrations/upgrade-2.0.2-fuse-scan.sh"
-                DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/vibepollo/installer-migrations")
-        add_executable(vibepollo_session_exec
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-session-exec.c")
-        set_target_properties(vibepollo_session_exec PROPERTIES OUTPUT_NAME "vibepollo-session-exec")
-        target_include_directories(vibepollo_session_exec PRIVATE "${LIBCAP_INCLUDE_DIRS}")
-        target_link_libraries(vibepollo_session_exec PRIVATE "${LIBCAP_LIBRARIES}")
-        add_executable(vibepollo_session_broker
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-session-broker.c")
-        set_target_properties(vibepollo_session_broker PROPERTIES OUTPUT_NAME "vibepollo-session-broker")
-        target_include_directories(vibepollo_session_broker PRIVATE "${LIBCAP_INCLUDE_DIRS}")
-        target_link_libraries(vibepollo_session_broker PRIVATE "${LIBCAP_LIBRARIES}")
-        add_executable(vibepollo_touch_map
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-touch-map.c")
-        set_target_properties(vibepollo_touch_map PROPERTIES OUTPUT_NAME "vibepollo-touch-map")
-        target_include_directories(vibepollo_touch_map PRIVATE ${GIO_INCLUDE_DIRS})
-        target_link_libraries(vibepollo_touch_map PRIVATE ${GIO_LIBRARIES})
-        add_executable(vibepollo_display_power
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-display-power.c")
-        set_target_properties(vibepollo_display_power PROPERTIES OUTPUT_NAME "vibepollo-display-power")
-        target_include_directories(vibepollo_display_power PRIVATE ${GIO_INCLUDE_DIRS})
-        target_link_libraries(vibepollo_display_power PRIVATE ${GIO_LIBRARIES})
-        # Phase Desk Host: lifts KDE's idle dim from every lit output on connect (run by
-        # vibepollo-display-power wake). Built where KDE's screen library is available.
-        find_package(KF6Screen QUIET)
-        find_package(Qt6 QUIET COMPONENTS Gui)
-        if(KF6Screen_FOUND AND TARGET Qt6::Gui)
-            add_executable(vibepollo_display_undim
-                    "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-display-undim.cpp")
-            set_target_properties(vibepollo_display_undim PROPERTIES OUTPUT_NAME "vibepollo-display-undim")
-            target_link_libraries(vibepollo_display_undim PRIVATE KF6::Screen Qt6::Gui)
-        endif()
-        if(WAYLAND_FOUND)
-            target_compile_definitions(vibepollo_touch_map PRIVATE VIBEPOLLO_HAVE_WAYLAND_TOUCH_MAP=1)
-            target_include_directories(vibepollo_touch_map PRIVATE ${WAYLAND_INCLUDE_DIRS})
-            target_link_libraries(vibepollo_touch_map PRIVATE ${WAYLAND_LIBRARIES})
-            add_executable(vibepollo_display_observer
-                    "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-display-observer.c"
-                    "${CMAKE_BINARY_DIR}/generated-src/dpms.c"
-                    "${CMAKE_BINARY_DIR}/generated-src/plasma-window-management.c"
-                    "${CMAKE_BINARY_DIR}/generated-src/wlr-foreign-toplevel-management-unstable-v1.c")
-            set_target_properties(vibepollo_display_observer PROPERTIES OUTPUT_NAME "vibepollo-display-observer")
-            target_include_directories(vibepollo_display_observer PRIVATE
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include("${CMAKE_CURRENT_LIST_DIR}/linux_desktop_tray.cmake")
+    # The incoming installer extracts this compatibility step before old
+    # ALPM hooks run; it cannot depend on an already installed new helper.
+    install(FILES "${CMAKE_SOURCE_DIR}/scripts/linux/migrations/upgrade-2.0-lifecycle.sh"
+            "${CMAKE_SOURCE_DIR}/scripts/linux/migrations/upgrade-2.0.1-lifecycle.sh"
+            "${CMAKE_SOURCE_DIR}/scripts/linux/migrations/upgrade-2.0.2-fuse-scan.sh"
+            DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/vibepollo/installer-migrations")
+    add_executable(vibepollo_session_exec
+            "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-session-exec.c")
+    set_target_properties(vibepollo_session_exec PROPERTIES OUTPUT_NAME "vibepollo-session-exec")
+    target_include_directories(vibepollo_session_exec PRIVATE "${LIBCAP_INCLUDE_DIRS}")
+    target_link_libraries(vibepollo_session_exec PRIVATE "${LIBCAP_LIBRARIES}")
+    add_executable(vibepollo_session_broker
+            "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-session-broker.c")
+    set_target_properties(vibepollo_session_broker PROPERTIES OUTPUT_NAME "vibepollo-session-broker")
+    target_include_directories(vibepollo_session_broker PRIVATE "${LIBCAP_INCLUDE_DIRS}")
+    target_link_libraries(vibepollo_session_broker PRIVATE "${LIBCAP_LIBRARIES}")
+    add_executable(vibepollo_touch_map
+            "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-touch-map.c")
+    set_target_properties(vibepollo_touch_map PROPERTIES OUTPUT_NAME "vibepollo-touch-map")
+    target_include_directories(vibepollo_touch_map PRIVATE ${GIO_INCLUDE_DIRS})
+    target_link_libraries(vibepollo_touch_map PRIVATE ${GIO_LIBRARIES})
+    add_executable(vibepollo_display_power
+            "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-display-power.c")
+    set_target_properties(vibepollo_display_power PROPERTIES OUTPUT_NAME "vibepollo-display-power")
+    target_include_directories(vibepollo_display_power PRIVATE ${GIO_INCLUDE_DIRS})
+    target_link_libraries(vibepollo_display_power PRIVATE ${GIO_LIBRARIES})
+    # Phase Desk Host: lifts KDE's idle dim from every lit output on connect (run by
+    # vibepollo-display-power wake). Built where KDE's screen library is available.
+    find_package(KF6Screen QUIET)
+    find_package(Qt6 QUIET COMPONENTS Gui)
+    if(KF6Screen_FOUND AND TARGET Qt6::Gui)
+        add_executable(vibepollo_display_undim
+                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-display-undim.cpp")
+        set_target_properties(vibepollo_display_undim PROPERTIES OUTPUT_NAME "vibepollo-display-undim")
+        target_link_libraries(vibepollo_display_undim PRIVATE KF6::Screen Qt6::Gui)
+    endif()
+    if(WAYLAND_FOUND)
+        target_compile_definitions(vibepollo_touch_map PRIVATE VIBEPOLLO_HAVE_WAYLAND_TOUCH_MAP=1)
+        target_include_directories(vibepollo_touch_map PRIVATE ${WAYLAND_INCLUDE_DIRS})
+        target_link_libraries(vibepollo_touch_map PRIVATE ${WAYLAND_LIBRARIES})
+        add_executable(vibepollo_display_observer
+                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-display-observer.c"
+                "${CMAKE_BINARY_DIR}/generated-src/dpms.c"
+                "${CMAKE_BINARY_DIR}/generated-src/plasma-window-management.c"
+                "${CMAKE_BINARY_DIR}/generated-src/wlr-foreign-toplevel-management-unstable-v1.c")
+        set_target_properties(vibepollo_display_observer PROPERTIES OUTPUT_NAME "vibepollo-display-observer")
+        target_include_directories(vibepollo_display_observer PRIVATE
+                "${CMAKE_BINARY_DIR}/generated-src" ${WAYLAND_INCLUDE_DIRS})
+        target_link_libraries(vibepollo_display_observer PRIVATE ${WAYLAND_LIBRARIES})
+        target_compile_definitions(vibepollo_session_broker PRIVATE VIBEPOLLO_HAVE_WAYLAND_OBSERVER=1)
+        # Phase Desk Host: asks KWin, as the desktop user, for an output's screen cast and
+        # hands the PipeWire connection to the machine host (session_screencast.h).
+        if(KWIN_FOUND AND ${SUNSHINE_ENABLE_DRM} AND LIBDRM_FOUND AND LIBCAP_FOUND)
+            add_executable(vibepollo_screencast
+                    "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-screencast.c"
+                    "${CMAKE_BINARY_DIR}/generated-src/zkde-screencast-unstable-v1.c")
+            set_target_properties(vibepollo_screencast PROPERTIES OUTPUT_NAME "vibepollo-screencast")
+            target_include_directories(vibepollo_screencast PRIVATE
                     "${CMAKE_BINARY_DIR}/generated-src" ${WAYLAND_INCLUDE_DIRS})
-            target_link_libraries(vibepollo_display_observer PRIVATE ${WAYLAND_LIBRARIES})
-            target_compile_definitions(vibepollo_session_broker PRIVATE VIBEPOLLO_HAVE_WAYLAND_OBSERVER=1)
-            # Phase Desk Host: asks KWin, as the desktop user, for an output's screen cast and
-            # hands the PipeWire connection to the machine host (session_screencast.h).
-            if(KWIN_FOUND AND ${SUNSHINE_ENABLE_DRM} AND LIBDRM_FOUND AND LIBCAP_FOUND)
-                add_executable(vibepollo_screencast
-                        "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-screencast.c"
-                        "${CMAKE_BINARY_DIR}/generated-src/zkde-screencast-unstable-v1.c")
-                set_target_properties(vibepollo_screencast PROPERTIES OUTPUT_NAME "vibepollo-screencast")
-                target_include_directories(vibepollo_screencast PRIVATE
-                        "${CMAKE_BINARY_DIR}/generated-src" ${WAYLAND_INCLUDE_DIRS})
-                target_link_libraries(vibepollo_screencast PRIVATE ${WAYLAND_LIBRARIES})
-                target_compile_definitions(vibepollo_session_broker PRIVATE VIBEPOLLO_HAVE_SCREENCAST=1)
-                configure_file("${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-screencast.desktop.in"
-                        "${CMAKE_CURRENT_BINARY_DIR}/vibepollo-screencast.desktop" @ONLY)
-            endif()
-        endif()
-        add_executable(vibepollo_app_supervisor
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-app-supervisor.c")
-        set_target_properties(vibepollo_app_supervisor PROPERTIES OUTPUT_NAME "vibepollo-app-supervisor")
-        target_include_directories(vibepollo_app_supervisor PRIVATE "${LIBCAP_INCLUDE_DIRS}")
-        target_link_libraries(vibepollo_app_supervisor PRIVATE "${LIBCAP_LIBRARIES}")
-        add_executable(vibepollo_profile_import
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-profile-import.c")
-        set_target_properties(vibepollo_profile_import PROPERTIES OUTPUT_NAME "vibepollo-profile-import")
-        target_include_directories(vibepollo_profile_import PRIVATE "${LIBCAP_INCLUDE_DIRS}")
-        target_link_libraries(vibepollo_profile_import PRIVATE "${LIBCAP_LIBRARIES}")
-        add_executable(vibepollo_kwin_session_environment
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-kwin-session-environment.c")
-        set_target_properties(vibepollo_kwin_session_environment PROPERTIES
-                OUTPUT_NAME "vibepollo-kwin-session-environment")
-        add_executable(vibepollo_provider_scan
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-provider-scan.cpp"
-                "${CMAKE_SOURCE_DIR}/src/provider_scan_protocol.cpp"
-                "${CMAKE_SOURCE_DIR}/src/steam_integration.cpp"
-                "${CMAKE_SOURCE_DIR}/src/lutris_integration.cpp"
-                "${CMAKE_SOURCE_DIR}/src/steam_artwork.cpp")
-        target_include_directories(vibepollo_provider_scan PRIVATE ${FFMPEG_INCLUDE_DIRS})
-        target_compile_definitions(vibepollo_provider_scan PRIVATE ${STEAM_ARTWORK_TEST_DEFINITIONS})
-        target_link_libraries(vibepollo_provider_scan PRIVATE ${FFMPEG_LIBRARIES} ${STEAM_ARTWORK_TEST_LIBRARIES})
-        set_target_properties(vibepollo_provider_scan PROPERTIES OUTPUT_NAME "vibepollo-provider-scan")
-        target_include_directories(vibepollo_provider_scan PRIVATE
-                "${CMAKE_SOURCE_DIR}"
-                "${SQLITE3_INCLUDE_DIRS}")
-        target_link_libraries(vibepollo_provider_scan PRIVATE
-                nlohmann_json::nlohmann_json
-                "${SQLITE3_LIBRARIES}")
-        add_executable(vibepollo_app_focus
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-app-focus.cpp"
-                "${CMAKE_SOURCE_DIR}/src/managed_app_focus.cpp"
-                "${CMAKE_SOURCE_DIR}/src/steam_process_tracker.cpp"
-                "${CMAKE_SOURCE_DIR}/src/provider_scan_protocol.cpp"
-                "${CMAKE_SOURCE_DIR}/src/steam_integration.cpp"
-                "${CMAKE_SOURCE_DIR}/src/lutris_integration.cpp")
-        set_target_properties(vibepollo_app_focus PROPERTIES OUTPUT_NAME "vibepollo-app-focus")
-        target_include_directories(vibepollo_app_focus PRIVATE
-                "${CMAKE_SOURCE_DIR}" ${GIO_INCLUDE_DIRS} ${SQLITE3_INCLUDE_DIRS})
-        target_link_libraries(vibepollo_app_focus PRIVATE
-                nlohmann_json::nlohmann_json ${GIO_LIBRARIES} ${SQLITE3_LIBRARIES})
-        add_executable(vibepollo_steam_launch
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-steam-launch.cpp"
-                "${CMAKE_SOURCE_DIR}/src/steam_process_tracker.cpp"
-                "${CMAKE_SOURCE_DIR}/src/provider_scan_protocol.cpp"
-                "${CMAKE_SOURCE_DIR}/src/steam_integration.cpp")
-        set_target_properties(vibepollo_steam_launch PROPERTIES
-                OUTPUT_NAME "vibepollo-steam-launch")
-        target_include_directories(vibepollo_steam_launch PRIVATE
-                "${CMAKE_SOURCE_DIR}")
-        target_link_libraries(vibepollo_steam_launch PRIVATE
-                nlohmann_json::nlohmann_json)
-        file(GENERATE
-                OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/vibeshine_drm_version.h"
-                CONTENT "#define VIBESHINE_DRM_VERSION \"${PROJECT_VERSION_NUMERIC}\"\n")
-
-        install(PROGRAMS
-                "${LIBVIRTUALDISPLAY_LINUX_ROOT}/packaging/vibeshine-vkms"
-                "${LIBVIRTUALDISPLAY_LINUX_ROOT}/packaging/vibeshine-vkms-quiesce"
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-machine-host"
-                "${CMAKE_SOURCE_DIR}/packaging/linux/Arch/vibepollo-package-preflight"
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-session-controller"
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-global-limiter.py"
-                "${CMAKE_CURRENT_BINARY_DIR}/vibeshine-drm-install"
-                "${CMAKE_CURRENT_BINARY_DIR}/phase-desk-usb-input-install"
-                DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
-        # Pacman loads hooks before extraction. Future upgrades use the
-        # previously installed function library to abort an unsafe transaction.
-        install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/Arch/vibepollo.install"
-                DESTINATION "${CMAKE_INSTALL_DATADIR}/vibepollo"
-                RENAME "arch-package-hooks")
-        install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/Arch/00-vibepollo-quiesce.hook"
-                DESTINATION "${CMAKE_INSTALL_DATADIR}/libalpm/hooks")
-        install(TARGETS vibepollo_session_exec vibepollo_app_supervisor
-                vibepollo_profile_import vibepollo_kwin_session_environment
-                vibepollo_provider_scan vibepollo_steam_launch vibepollo_display_power vibepollo_app_focus vibepollo_touch_map
-                RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
-        if(TARGET vibepollo_display_observer)
-            install(TARGETS vibepollo_display_observer
-                    RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
-        endif()
-        if(TARGET vibepollo_screencast)
-            install(TARGETS vibepollo_screencast
-                    RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
-            # KWin lets a program use its restricted screen cast protocol only when an
-            # installed .desktop file names the program and the protocol.
-            install(FILES "${CMAKE_CURRENT_BINARY_DIR}/vibepollo-screencast.desktop"
-                    DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")
-        endif()
-        if(TARGET vibepollo_display_undim)
-            install(TARGETS vibepollo_display_undim
-                    RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
-        endif()
-        install(TARGETS vibepollo_session_broker
-                RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}"
-                PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
-        # This must be a distinct inode from the public capability-free binary.
-        # Native package hooks make it root:vibepollo 0750 and attach only
-        # cap_sys_admin,cap_sys_nice+p.  With no effective file bit, its loader
-        # and the first statement in main() run with E/I/A empty.
-        install(PROGRAMS "$<TARGET_FILE:sunshine>"
-                DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}"
-                RENAME "vibepollo-host"
-                PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE)
-        install(TARGETS vibeshine_vkms_peercred
-                RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
-        install(FILES "${LIBVIRTUALDISPLAY_LINUX_ROOT}/packaging/vibeshine-vkms.sysusers"
-                DESTINATION "${VIBESHINE_SYSUSERS_INSTALL_DIR}"
-                RENAME vibeshine-vkms.conf)
-        install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo.sysusers"
-                DESTINATION "${VIBESHINE_SYSUSERS_INSTALL_DIR}"
-                RENAME vibepollo.conf)
-        install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/prelogin/apps.json"
-                DESTINATION "${SUNSHINE_ASSETS_DIR}/prelogin")
-        install(DIRECTORY "${LIBVIRTUALDISPLAY_LINUX_ROOT}/vibeshine-drm/"
-                DESTINATION "${VIBESHINE_DRM_SOURCE_INSTALL_DIR}"
-                FILES_MATCHING
-                PATTERN "*.c"
-                PATTERN "*.mod.c" EXCLUDE
-                PATTERN "*.h"
-                PATTERN "*.py"
-                PATTERN "Makefile"
-                PATTERN "README*"
-                PATTERN "LICENSE*")
-        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/vibeshine_drm_version.h"
-                DESTINATION "${VIBESHINE_DRM_SOURCE_INSTALL_DIR}")
-        install(PROGRAMS "${LIBVIRTUALDISPLAY_LINUX_ROOT}/vibeshine-drm/build-module"
-                DESTINATION "${VIBESHINE_DRM_SOURCE_INSTALL_DIR}")
-        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/vibeshine-drm-dkms.conf"
-                DESTINATION "${VIBESHINE_DRM_SOURCE_INSTALL_DIR}"
-                RENAME dkms.conf)
-        install(DIRECTORY "${PHASEDESK_USB_INPUT_SOURCE_DIR}/"
-                DESTINATION "${PHASEDESK_USB_INPUT_SOURCE_INSTALL_DIR}"
-                FILES_MATCHING PATTERN "*.c" PATTERN "*.mod.c" EXCLUDE
-                PATTERN "*.h" PATTERN "Makefile" PATTERN "README*" PATTERN "LICENSE*")
-        install(PROGRAMS "${PHASEDESK_USB_INPUT_SOURCE_DIR}/build-module"
-                DESTINATION "${PHASEDESK_USB_INPUT_SOURCE_INSTALL_DIR}")
-        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/phase-desk-usb-input-dkms.conf"
-                DESTINATION "${PHASEDESK_USB_INPUT_SOURCE_INSTALL_DIR}" RENAME dkms.conf)
-        install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/70-phase-desk-usb-input.conf"
-                DESTINATION "/usr/lib/modules-load.d")
-    endif()
-
-    if(UDEV_FOUND)
-        install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/60-sunshine.rules"
-                DESTINATION "${UDEV_RULES_INSTALL_DIR}")
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/70-vibepollo-uinput.rules"
-                    DESTINATION "${UDEV_RULES_INSTALL_DIR}")
+            target_link_libraries(vibepollo_screencast PRIVATE ${WAYLAND_LIBRARIES})
+            target_compile_definitions(vibepollo_session_broker PRIVATE VIBEPOLLO_HAVE_SCREENCAST=1)
+            configure_file("${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-screencast.desktop.in"
+                    "${CMAKE_CURRENT_BINARY_DIR}/vibepollo-screencast.desktop" @ONLY)
         endif()
     endif()
+    add_executable(vibepollo_app_supervisor
+            "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-app-supervisor.c")
+    set_target_properties(vibepollo_app_supervisor PROPERTIES OUTPUT_NAME "vibepollo-app-supervisor")
+    target_include_directories(vibepollo_app_supervisor PRIVATE "${LIBCAP_INCLUDE_DIRS}")
+    target_link_libraries(vibepollo_app_supervisor PRIVATE "${LIBCAP_LIBRARIES}")
+    add_executable(vibepollo_profile_import
+            "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-profile-import.c")
+    set_target_properties(vibepollo_profile_import PROPERTIES OUTPUT_NAME "vibepollo-profile-import")
+    target_include_directories(vibepollo_profile_import PRIVATE "${LIBCAP_INCLUDE_DIRS}")
+    target_link_libraries(vibepollo_profile_import PRIVATE "${LIBCAP_LIBRARIES}")
+    add_executable(vibepollo_kwin_session_environment
+            "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-kwin-session-environment.c")
+    set_target_properties(vibepollo_kwin_session_environment PROPERTIES
+            OUTPUT_NAME "vibepollo-kwin-session-environment")
+    add_executable(vibepollo_provider_scan
+            "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-provider-scan.cpp"
+            "${CMAKE_SOURCE_DIR}/src/provider_scan_protocol.cpp"
+            "${CMAKE_SOURCE_DIR}/src/steam_integration.cpp"
+            "${CMAKE_SOURCE_DIR}/src/lutris_integration.cpp"
+            "${CMAKE_SOURCE_DIR}/src/steam_artwork.cpp")
+    target_include_directories(vibepollo_provider_scan PRIVATE ${FFMPEG_INCLUDE_DIRS})
+    target_compile_definitions(vibepollo_provider_scan PRIVATE ${STEAM_ARTWORK_TEST_DEFINITIONS})
+    target_link_libraries(vibepollo_provider_scan PRIVATE ${FFMPEG_LIBRARIES} ${STEAM_ARTWORK_TEST_LIBRARIES})
+    set_target_properties(vibepollo_provider_scan PROPERTIES OUTPUT_NAME "vibepollo-provider-scan")
+    target_include_directories(vibepollo_provider_scan PRIVATE
+            "${CMAKE_SOURCE_DIR}"
+            "${SQLITE3_INCLUDE_DIRS}")
+    target_link_libraries(vibepollo_provider_scan PRIVATE
+            nlohmann_json::nlohmann_json
+            "${SQLITE3_LIBRARIES}")
+    add_executable(vibepollo_app_focus
+            "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-app-focus.cpp"
+            "${CMAKE_SOURCE_DIR}/src/managed_app_focus.cpp"
+            "${CMAKE_SOURCE_DIR}/src/steam_process_tracker.cpp"
+            "${CMAKE_SOURCE_DIR}/src/provider_scan_protocol.cpp"
+            "${CMAKE_SOURCE_DIR}/src/steam_integration.cpp"
+            "${CMAKE_SOURCE_DIR}/src/lutris_integration.cpp")
+    set_target_properties(vibepollo_app_focus PROPERTIES OUTPUT_NAME "vibepollo-app-focus")
+    target_include_directories(vibepollo_app_focus PRIVATE
+            "${CMAKE_SOURCE_DIR}" ${GIO_INCLUDE_DIRS} ${SQLITE3_INCLUDE_DIRS})
+    target_link_libraries(vibepollo_app_focus PRIVATE
+            nlohmann_json::nlohmann_json ${GIO_LIBRARIES} ${SQLITE3_LIBRARIES})
+    add_executable(vibepollo_steam_launch
+            "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-steam-launch.cpp"
+            "${CMAKE_SOURCE_DIR}/src/steam_process_tracker.cpp"
+            "${CMAKE_SOURCE_DIR}/src/provider_scan_protocol.cpp"
+            "${CMAKE_SOURCE_DIR}/src/steam_integration.cpp")
+    set_target_properties(vibepollo_steam_launch PROPERTIES
+            OUTPUT_NAME "vibepollo-steam-launch")
+    target_include_directories(vibepollo_steam_launch PRIVATE
+            "${CMAKE_SOURCE_DIR}")
+    target_link_libraries(vibepollo_steam_launch PRIVATE
+            nlohmann_json::nlohmann_json)
+    file(GENERATE
+            OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/vibeshine_drm_version.h"
+            CONTENT "#define VIBESHINE_DRM_VERSION \"${PROJECT_VERSION_NUMERIC}\"\n")
+
+    install(PROGRAMS
+            "${LIBVIRTUALDISPLAY_LINUX_ROOT}/packaging/vibeshine-vkms"
+            "${LIBVIRTUALDISPLAY_LINUX_ROOT}/packaging/vibeshine-vkms-quiesce"
+            "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-machine-host"
+            "${CMAKE_SOURCE_DIR}/packaging/linux/Arch/vibepollo-package-preflight"
+            "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-session-controller"
+            "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-global-limiter.py"
+            "${CMAKE_CURRENT_BINARY_DIR}/vibeshine-drm-install"
+            "${CMAKE_CURRENT_BINARY_DIR}/phase-desk-usb-input-install"
+            DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
+    # Pacman loads hooks before extraction. Future upgrades use the
+    # previously installed function library to abort an unsafe transaction.
+    install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/Arch/vibepollo.install"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/vibepollo"
+            RENAME "arch-package-hooks")
+    install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/Arch/00-vibepollo-quiesce.hook"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/libalpm/hooks")
+    install(TARGETS vibepollo_session_exec vibepollo_app_supervisor
+            vibepollo_profile_import vibepollo_kwin_session_environment
+            vibepollo_provider_scan vibepollo_steam_launch vibepollo_display_power vibepollo_app_focus vibepollo_touch_map
+            RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
+    if(TARGET vibepollo_display_observer)
+        install(TARGETS vibepollo_display_observer
+                RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
+    endif()
+    if(TARGET vibepollo_screencast)
+        install(TARGETS vibepollo_screencast
+                RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
+        # KWin lets a program use its restricted screen cast protocol only when an
+        # installed .desktop file names the program and the protocol.
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/vibepollo-screencast.desktop"
+                DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")
+    endif()
+    if(TARGET vibepollo_display_undim)
+        install(TARGETS vibepollo_display_undim
+                RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
+    endif()
+    install(TARGETS vibepollo_session_broker
+            RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}"
+            PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+    # This must be a distinct inode from the public capability-free binary.
+    # Native package hooks make it root:vibepollo 0750 and attach only
+    # cap_sys_admin,cap_sys_nice+p.  With no effective file bit, its loader
+    # and the first statement in main() run with E/I/A empty.
+    install(PROGRAMS "$<TARGET_FILE:sunshine>"
+            DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}"
+            RENAME "vibepollo-host"
+            PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE)
+    install(TARGETS vibeshine_vkms_peercred
+            RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
+    install(FILES "${LIBVIRTUALDISPLAY_LINUX_ROOT}/packaging/vibeshine-vkms.sysusers"
+            DESTINATION "${VIBESHINE_SYSUSERS_INSTALL_DIR}"
+            RENAME vibeshine-vkms.conf)
+    install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo.sysusers"
+            DESTINATION "${VIBESHINE_SYSUSERS_INSTALL_DIR}"
+            RENAME vibepollo.conf)
+    install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/prelogin/apps.json"
+            DESTINATION "${SUNSHINE_ASSETS_DIR}/prelogin")
+    install(DIRECTORY "${LIBVIRTUALDISPLAY_LINUX_ROOT}/vibeshine-drm/"
+            DESTINATION "${VIBESHINE_DRM_SOURCE_INSTALL_DIR}"
+            FILES_MATCHING
+            PATTERN "*.c"
+            PATTERN "*.mod.c" EXCLUDE
+            PATTERN "*.h"
+            PATTERN "*.py"
+            PATTERN "Makefile"
+            PATTERN "README*"
+            PATTERN "LICENSE*")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/vibeshine_drm_version.h"
+            DESTINATION "${VIBESHINE_DRM_SOURCE_INSTALL_DIR}")
+    install(PROGRAMS "${LIBVIRTUALDISPLAY_LINUX_ROOT}/vibeshine-drm/build-module"
+            DESTINATION "${VIBESHINE_DRM_SOURCE_INSTALL_DIR}")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/vibeshine-drm-dkms.conf"
+            DESTINATION "${VIBESHINE_DRM_SOURCE_INSTALL_DIR}"
+            RENAME dkms.conf)
+    install(DIRECTORY "${PHASEDESK_USB_INPUT_SOURCE_DIR}/"
+            DESTINATION "${PHASEDESK_USB_INPUT_SOURCE_INSTALL_DIR}"
+            FILES_MATCHING PATTERN "*.c" PATTERN "*.mod.c" EXCLUDE
+            PATTERN "*.h" PATTERN "Makefile" PATTERN "README*" PATTERN "LICENSE*")
+    install(PROGRAMS "${PHASEDESK_USB_INPUT_SOURCE_DIR}/build-module"
+            DESTINATION "${PHASEDESK_USB_INPUT_SOURCE_INSTALL_DIR}")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/phase-desk-usb-input-dkms.conf"
+            DESTINATION "${PHASEDESK_USB_INPUT_SOURCE_INSTALL_DIR}" RENAME dkms.conf)
+    install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/70-phase-desk-usb-input.conf"
+            DESTINATION "/usr/lib/modules-load.d")
+endif()
+
+if(UDEV_FOUND)
+    install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/60-sunshine.rules"
+            DESTINATION "${UDEV_RULES_INSTALL_DIR}")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        # Firewall service definitions and the PipeWire quantum the stream expects.
-        install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/firewalld/vibepollo.xml"
-                DESTINATION "lib/firewalld/services")
-        install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/ufw/vibepollo"
-                DESTINATION "${CMAKE_INSTALL_FULL_SYSCONFDIR}/ufw/applications.d")
-        install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/pipewire/50-vibepollo-audio.conf"
-                DESTINATION "${CMAKE_INSTALL_DATADIR}/pipewire/pipewire.conf.d")
+        install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/70-vibepollo-uinput.rules"
+                DESTINATION "${UDEV_RULES_INSTALL_DIR}")
     endif()
-    if(SYSTEMD_FOUND)
-        if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            install(FILES "${CMAKE_CURRENT_BINARY_DIR}/app-${PROJECT_FQDN}.service"
-                    DESTINATION "${SYSTEMD_USER_UNIT_INSTALL_DIR}")
-        endif()
-        install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/60-sunshine.conf"
-                DESTINATION "${SYSTEMD_MODULES_LOAD_DIR}")
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Firewall service definitions and the PipeWire quantum the stream expects.
+    install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/firewalld/vibepollo.xml"
+            DESTINATION "lib/firewalld/services")
+    install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/ufw/vibepollo"
+            DESTINATION "${CMAKE_INSTALL_FULL_SYSCONFDIR}/ufw/applications.d")
+    install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/pipewire/50-vibepollo-audio.conf"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/pipewire/pipewire.conf.d")
+endif()
+if(SYSTEMD_FOUND)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/app-${PROJECT_FQDN}.service"
+                DESTINATION "${SYSTEMD_USER_UNIT_INSTALL_DIR}")
+    endif()
+    install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/60-sunshine.conf"
+            DESTINATION "${SYSTEMD_MODULES_LOAD_DIR}")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        install(FILES
+                "${CMAKE_CURRENT_BINARY_DIR}/vibeshine-vkms.service"
+                "${CMAKE_CURRENT_BINARY_DIR}/vibeshine-drm-setup.service"
+                "${CMAKE_CURRENT_BINARY_DIR}/vibeshine-vkms-control.socket"
+                "${CMAKE_CURRENT_BINARY_DIR}/vibeshine-vkms-control@.service"
+                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-session-exec.socket"
+                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-session-exec@.service"
+                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-session-controller.service"
+                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo.service"
+                DESTINATION "${VIBESHINE_SYSTEM_UNIT_INSTALL_DIR}")
+        # Both the Plasma desktop and Plasma Login greeter start their own
+        # KWin instance.  Publish each compositor's generated Wayland/X11
+        # credentials into its corresponding user manager so the machine
+        # controller can validate either authoritative seat0 session.
+        foreach(vibeshine_kwin_unit IN ITEMS
+                plasma-kwin_wayland
+                plasma-login-kwin_wayland)
             install(FILES
-                    "${CMAKE_CURRENT_BINARY_DIR}/vibeshine-vkms.service"
-                    "${CMAKE_CURRENT_BINARY_DIR}/vibeshine-drm-setup.service"
-                    "${CMAKE_CURRENT_BINARY_DIR}/vibeshine-vkms-control.socket"
-                    "${CMAKE_CURRENT_BINARY_DIR}/vibeshine-vkms-control@.service"
-                    "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-session-exec.socket"
-                    "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-session-exec@.service"
-                    "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-session-controller.service"
-                    "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo.service"
-                    DESTINATION "${VIBESHINE_SYSTEM_UNIT_INSTALL_DIR}")
-            # Both the Plasma desktop and Plasma Login greeter start their own
-            # KWin instance.  Publish each compositor's generated Wayland/X11
-            # credentials into its corresponding user manager so the machine
-            # controller can validate either authoritative seat0 session.
-            foreach(vibeshine_kwin_unit IN ITEMS
-                    plasma-kwin_wayland
-                    plasma-login-kwin_wayland)
-                install(FILES
-                        "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-kwin-session-environment.conf"
-                        DESTINATION
-                        "${SYSTEMD_USER_UNIT_INSTALL_DIR}/${vibeshine_kwin_unit}.service.d")
-            endforeach()
-        endif()
+                    "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-kwin-session-environment.conf"
+                    DESTINATION
+                    "${SYSTEMD_USER_UNIT_INSTALL_DIR}/${vibeshine_kwin_unit}.service.d")
+        endforeach()
     endif()
 endif()
 
@@ -528,42 +519,20 @@ set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_RPM_PACKAGE_AUTOREQ ON)
 
 # application icon
-if(NOT ${SUNSHINE_BUILD_FLATPAK})
-    install(FILES "${CMAKE_SOURCE_DIR}/phase-desk-host.svg"
-            DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/apps")
-else()
-    install(FILES "${CMAKE_SOURCE_DIR}/phase-desk-host.svg"
-            DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/apps"
-            RENAME "${PROJECT_FQDN}.svg")
-endif()
+install(FILES "${CMAKE_SOURCE_DIR}/phase-desk-host.svg"
+        DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/apps")
 
 # tray icon
 if(${SUNSHINE_TRAY} STREQUAL 1)
-    if(NOT ${SUNSHINE_BUILD_FLATPAK})
-        install(FILES "${CMAKE_SOURCE_DIR}/phase-desk-host.svg"
-                DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/status"
-                RENAME "phase-desk-host-tray.svg")
-        install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/web/public/images/phase-desk-host-playing.svg"
-                DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/status")
-        install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/web/public/images/phase-desk-host-pausing.svg"
-                DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/status")
-        install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/web/public/images/phase-desk-host-locked.svg"
-                DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/status")
-    else()
-        # flatpak icons must be prefixed with the app id or they will not be included in the flatpak
-        install(FILES "${CMAKE_SOURCE_DIR}/phase-desk-host.svg"
-                DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/status"
-                RENAME "${PROJECT_FQDN}-tray.svg")
-        install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/web/public/images/phase-desk-host-playing.svg"
-                DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/status"
-                RENAME "${PROJECT_FQDN}-playing.svg")
-        install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/web/public/images/phase-desk-host-pausing.svg"
-                DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/status"
-                RENAME "${PROJECT_FQDN}-pausing.svg")
-        install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/web/public/images/phase-desk-host-locked.svg"
-                DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/status"
-                RENAME "${PROJECT_FQDN}-locked.svg")
-    endif()
+    install(FILES "${CMAKE_SOURCE_DIR}/phase-desk-host.svg"
+            DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/status"
+            RENAME "phase-desk-host-tray.svg")
+    install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/web/public/images/phase-desk-host-playing.svg"
+            DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/status")
+    install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/web/public/images/phase-desk-host-pausing.svg"
+            DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/status")
+    install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/web/public/images/phase-desk-host-locked.svg"
+            DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/status")
 
     set(CPACK_DEBIAN_PACKAGE_DEPENDS "\
                     ${CPACK_DEBIAN_PACKAGE_DEPENDS}, \
@@ -581,13 +550,11 @@ endif()
 # desktop file
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_FQDN}.desktop"
         DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")
-if(NOT ${SUNSHINE_BUILD_APPIMAGE} AND NOT ${SUNSHINE_BUILD_FLATPAK})
-    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_FQDN}.terminal.desktop"
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_FQDN}.terminal.desktop"
+        DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")
+if(${SUNSHINE_ENABLE_KWIN})
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_FQDN}.kwin.desktop"
             DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")
-    if(${SUNSHINE_ENABLE_KWIN})
-        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_FQDN}.kwin.desktop"
-                DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")
-    endif()
 endif()
 
 # metadata file

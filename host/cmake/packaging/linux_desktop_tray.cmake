@@ -1,7 +1,6 @@
 # The machine host has no desktop bus. Start its optional companion only from
 # the user's XDG autostart session, never from a privileged service or hook.
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR SUNSHINE_BUILD_APPIMAGE OR
-        SUNSHINE_BUILD_FLATPAK OR SUNSHINE_BUILD_STEAMOS OR NOT SUNSHINE_TRAY STREQUAL "1")
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR SUNSHINE_BUILD_STEAMOS OR NOT SUNSHINE_TRAY STREQUAL "1")
     return()
 endif()
 
