@@ -63,7 +63,7 @@ int main() {
   const auto first_url = update::state.latest_prerelease.url;
   notify_new_version("2.0.2-daily.d20261011", true);
   assert(notices.size() == 1 && nvhttp::saves == 1);
-  assert(notices[0].body == "Version 2.0.2-daily.d20261011\n" + first_url);
+  assert(notices[0].body == "A test version. Details: " + first_url);
   assert(notices[0].callback == nullptr);
   assert(update::state.last_notified_url == first_url);
   assert(update::state.last_notified_is_prerelease);
@@ -71,17 +71,18 @@ int main() {
   update::state.latest_prerelease.url = "https://github.com/Nonary/Vibepollo/releases/tag/daily-2026-10-12";
   notify_new_version("2.0.2-daily.d20261012", true);
   assert(notices.size() == 2 && notices[1].callback == nullptr);
-  assert(notices[0].body == "Version 2.0.2-daily.d20261011\n" + first_url);
+  assert(notices[0].body == "A test version. Details: " + first_url);
   notify_new_version("2.0.1", false);
   assert(notices.size() == 3 && !update::state.last_notified_is_prerelease);
-  assert(notices[2].body == "Version 2.0.1\n" + update::state.latest_release.url);
+  assert(notices[2].title == "Phase Desk Host 2.0.1 is available");
+  assert(notices[2].body == "Choose Update Now in this icon's menu to install it.");
   assert(notices[2].callback == nullptr);
   // Dismissal identity survives a newer notification/channel switch.
   notify_new_version("2.0.2-daily.d20261011", true);
   assert(notices.size() == 3 && nvhttp::saves == 3);
   update::state.latest_release.url.clear();
   notify_new_version("2.0.3", false);
-  assert(notices.back().body == "Version 2.0.3" && notices.back().callback == nullptr);
+  assert(notices.back().body == "Choose Update Now in this icon's menu to install it." && notices.back().callback == nullptr);
   assert(nvhttp::saves == 4);
 }
 '''.replace("PRODUCTION_METHOD", method)

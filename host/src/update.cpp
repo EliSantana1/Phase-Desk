@@ -9,9 +9,14 @@
 #include <algorithm>
 #include <cstdio>
 #include <future>
+#include <cctype>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <thread>
 #include <variant>
+
+#include <openssl/evp.h>
 
 // lib includes
 #include <nlohmann/json.hpp>
@@ -29,6 +34,11 @@
 #include "version_compare.h"
 #include "update_release.h"
 #include <mutex>
+
+#ifdef _WIN32
+  #include <winsock2.h>
+  #include <windows.h>
+#endif
 
 using namespace std::literals;
 
@@ -155,11 +165,11 @@ namespace update {
       state.notified_versions.push_back(version);
       url = state.last_notified_url;
     }
-    const std::string title = prerelease ? "New update available (Pre-release)" : "New update available (Stable)";
-    // The C tray backend has no per-notification context, and Windows routes
-    // older toast clicks through its latest global callback. Keep the exact
-    // release link in the text; the Web UI provides its clickable counterpart.
-    const std::string body = "Version " + version + (url.empty() ? "" : "\n" + url);
+    const std::string plain = version.size() > 1 && version[0] == 'v' ? version.substr(1) : version;
+    const std::string title = "Phase Desk Host " + plain + " is available";
+    // The C tray backend has no per-notification context: the update itself is in this
+    // icon's menu and on the web console's Overview page.
+    const std::string body = prerelease ? "A test version. Details: " + url : "Choose Update Now in this icon's menu to install it.";
     system_tray::tray_notify(title.c_str(), body.c_str());
     // Do not hold the notification lock while acquiring nvhttp's client lock.
     nvhttp::save_state();
@@ -199,13 +209,24 @@ namespace update {
           item.name = text(asset, "name");
           item.download_url = text(asset, "browser_download_url");
           item.size = asset.value("size", 0LL);
+          // GitHub's own SHA-256 of the file ("sha256:<hex>"), checked before installing it.
+          item.sha256 = text(asset, "digest");
+          if (item.sha256.rfind("sha256:", 0) == 0) item.sha256.erase(0, 7);
+          std::transform(item.sha256.begin(), item.sha256.end(), item.sha256.begin(), [](unsigned char c) { return (char) std::tolower(c); });
           item.content_type = text(asset, "content_type");
           result.assets.push_back(std::move(item));
         }
         return result;
       };
-      state.latest_release = info(stable);
-      state.latest_prerelease = (!any.is_null() && any.value("prerelease", false)) ? info(any) : release_info_t {};
+      {
+        // Read by the web console, the tray and paired clients (available_version()).
+        std::lock_guard<std::mutex> lock(state.notification_mutex);
+        state.latest_release = info(stable);
+        state.latest_prerelease = (!any.is_null() && any.value("prerelease", false)) ? info(any) : release_info_t {};
+      }
+#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+      system_tray::update_available_changed();
+#endif
       state.last_check_time = std::chrono::steady_clock::now();
 
       if (!any.is_null()) {
@@ -223,7 +244,7 @@ namespace update {
       return;
     }
     auto trigger_guard = util::fail_guard([]() { state.check_in_progress = false; });
-    // Phase Desk Host: there is no release channel; never contact upstream.
+    // Phase Desk Host checks its own releases (SUNSHINE_REPO_OWNER/NAME); 0 turns checks off.
     if (config::sunshine.update_check_interval_seconds == 0 || std::string_view {SUNSHINE_REPO_OWNER}.empty()) {
       BOOST_LOG(info) << "Update check trigger skipped: checks are disabled by config (interval=0)"sv;
       return;
@@ -254,6 +275,7 @@ namespace update {
   }
 
   void periodic() {
+    cleanup_downloads();
     // Only trigger checks if no streaming sessions are active
     if (rtsp_stream::session_count() == 0) {
       trigger_check(false);
@@ -270,5 +292,233 @@ namespace update {
     } catch (...) {
       // swallow errors; opening the URL is best-effort
     }
+  }
+}  // namespace update
+
+// ---------------------------------------------------------------------------------------------
+// Phase Desk Host updates itself (see update.h).
+namespace update {
+  namespace {
+    std::mutex install_mutex;
+    std::string install_status;  ///< install_state() on Windows
+    std::atomic<bool> install_running {false};
+
+    std::string plain_version(std::string version) {
+      if (!version.empty() && (version[0] == 'v' || version[0] == 'V')) version.erase(0, 1);
+      return version;
+    }
+
+    [[maybe_unused]] void set_status(const std::string &status) {
+      std::lock_guard<std::mutex> lock(install_mutex);
+      install_status = status;
+    }
+
+#ifdef _WIN32
+    size_t write_to_file(void *data, size_t size, size_t count, void *file) {
+      return std::fwrite(data, size, count, static_cast<FILE *>(file));
+    }
+
+    // HTTPS only; GitHub sends release files on to its file storage (a redirect).
+    bool download_to(const std::string &url, const std::filesystem::path &path) {
+      FILE *file = _wfopen(path.c_str(), L"wb");
+      if (!file) return false;
+      bool ok = false;
+      if (CURL *curl = curl_easy_init()) {
+        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+        http::configure_curl_tls(curl);
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
+  #if LIBCURL_VERSION_NUM >= 0x075500
+        curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+        curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+  #else
+        curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
+        curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTPS);
+  #endif
+        curl_easy_setopt(curl, CURLOPT_USERAGENT, "PhaseDeskHost/" PROJECT_VERSION);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);  // stalled for a minute: give up
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 60L);
+        curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_to_file);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, file);
+        const CURLcode result = curl_easy_perform(curl);
+        ok = result == CURLE_OK;
+        if (!ok) BOOST_LOG(warning) << "Update: download failed: "sv << curl_easy_strerror(result);
+        curl_easy_cleanup(curl);
+      }
+      std::fclose(file);
+      return ok;
+    }
+
+    std::string sha256_of(const std::filesystem::path &path) {
+      std::ifstream in(path, std::ios::binary);
+      if (!in) return {};
+      EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+      if (!ctx) return {};
+      EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr);
+      std::vector<char> buffer(1 << 20);
+      while (in) {
+        in.read(buffer.data(), (std::streamsize) buffer.size());
+        if (in.gcount() > 0) EVP_DigestUpdate(ctx, buffer.data(), (size_t) in.gcount());
+      }
+      unsigned char digest[EVP_MAX_MD_SIZE];
+      unsigned int length = 0;
+      EVP_DigestFinal_ex(ctx, digest, &length);
+      EVP_MD_CTX_free(ctx);
+      static const char *hex = "0123456789abcdef";
+      std::string out;
+      for (unsigned int i = 0; i < length; ++i) {
+        out += hex[digest[i] >> 4];
+        out += hex[digest[i] & 15];
+      }
+      return out;
+    }
+
+    // <install folder>\updates: only administrators can write there.
+    std::filesystem::path download_folder() {
+      wchar_t path[MAX_PATH];
+      const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+      if (n == 0 || n >= MAX_PATH) return {};
+      return std::filesystem::path(path).parent_path() / L"updates";
+    }
+#endif
+  }  // namespace
+
+  std::string available_version() {
+    std::lock_guard<std::mutex> lock(state.notification_mutex);
+    // latest_release is only set to a stable release newer than this host.
+    return plain_version(state.latest_release.version);
+  }
+
+  bool can_self_update() {
+#ifdef _WIN32
+    // Installed by Phase Desk Setup (its uninstall entry), not a copy run from elsewhere.
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PhaseDeskHost", 0, KEY_READ | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS) {
+      return false;
+    }
+    RegCloseKey(key);
+    return true;
+#elif defined(__linux__)
+    std::error_code ec;
+    return std::filesystem::exists("/usr/lib/systemd/system/phase-desk-host-update.service", ec);
+#else
+    return false;
+#endif
+  }
+
+  std::string install_state() {
+#ifdef __linux__
+    // Written by phase-desk-host-update: downloading, installing, done or "failed: <reason>".
+    std::ifstream in("/run/phase-desk-host-update/status");
+    std::string line;
+    if (in && std::getline(in, line) && line != "done") return line;
+    return {};
+#else
+    std::lock_guard<std::mutex> lock(install_mutex);
+    return install_status;
+#endif
+  }
+
+  bool start_install(const std::string &version, std::string &reason) {
+    if (!can_self_update()) {
+      reason = "This host was not installed in a way that lets it update itself.";
+      return false;
+    }
+    const std::string available = available_version();
+    if (available.empty() || version != available) {
+      reason = "There is no update to version " + version + ".";
+      return false;
+    }
+    if (rtsp_stream::session_count() > 0) {
+      reason = "A session is open on this host. Update it after the session ends.";
+      return false;
+    }
+    if (install_running.exchange(true)) {
+      reason = "The update is already being installed.";
+      return false;
+    }
+#ifdef _WIN32
+    std::string url, sha;
+    {
+      std::lock_guard<std::mutex> lock(state.notification_mutex);
+      for (const auto &asset : state.latest_release.assets) {
+        if (asset.name == "Phase-Desk-Setup-" + version + ".exe" || asset.name == "Phase-Desk-Setup.exe") {
+          url = asset.download_url;
+          sha = asset.sha256;
+        }
+      }
+    }
+    const std::string from = "https://github.com/" SUNSHINE_REPO_OWNER "/" SUNSHINE_REPO_NAME "/releases/download/";
+    if (url.rfind(from, 0) != 0 || sha.size() != 64) {
+      install_running = false;
+      reason = "This release has no Phase Desk Setup for Windows.";
+      return false;
+    }
+    std::thread([version, url, sha]() {
+      auto running = util::fail_guard([]() { install_running = false; });
+      const auto folder = download_folder();
+      std::error_code ec;
+      std::filesystem::remove_all(folder, ec);
+      std::filesystem::create_directories(folder, ec);
+      const auto file = folder / ("Phase-Desk-Setup-" + version + ".exe");
+      set_status("downloading");
+      BOOST_LOG(info) << "Update: downloading Phase Desk Setup "sv << version;
+      if (folder.empty() || !download_to(url, file)) {
+        set_status("failed: The download failed. Is this computer online?");
+        return;
+      }
+      if (sha256_of(file) != sha) {
+        std::filesystem::remove(file, ec);
+        BOOST_LOG(warning) << "Update: the download's SHA-256 does not match the release"sv;
+        set_status("failed: The download was damaged. Nothing was changed.");
+        return;
+      }
+      set_status("installing");
+      std::wstring command = L"\"" + file.wstring() + L"\" /S /UPDATE=host";
+      STARTUPINFOW startup {};
+      startup.cb = sizeof(startup);
+      PROCESS_INFORMATION process {};
+      // Outside the service's job: the installer stops the service, and this process with it.
+      if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_BREAKAWAY_FROM_JOB, nullptr, folder.c_str(), &startup, &process)) {
+        BOOST_LOG(error) << "Update: Phase Desk Setup could not be started: "sv << GetLastError();
+        set_status("failed: The installer could not be started.");
+        return;
+      }
+      CloseHandle(process.hThread);
+      CloseHandle(process.hProcess);
+      BOOST_LOG(info) << "Update: Phase Desk Setup "sv << version << " is installing"sv;
+      running.disable();  // "installing" until the installer restarts the host
+    }).detach();
+    return true;
+#elif defined(__linux__)
+    // The update service (root) finds, checks and installs the newest release itself; nothing
+    // but "start" goes from here to it.
+    const int result = std::system("systemctl start --no-block phase-desk-host-update.service");
+    install_running = false;
+    if (result != 0) {
+      BOOST_LOG(error) << "Update: phase-desk-host-update.service could not be started ("sv << result << ')';
+      reason = "The update service could not be started.";
+      return false;
+    }
+    BOOST_LOG(info) << "Update: phase-desk-host-update.service started for "sv << version;
+    return true;
+#else
+    install_running = false;
+    reason = "This host can't update itself.";
+    return false;
+#endif
+  }
+
+  void cleanup_downloads() {
+#ifdef _WIN32
+    if (install_running) return;
+    const auto folder = download_folder();
+    std::error_code ec;
+    if (!folder.empty() && std::filesystem::exists(folder, ec)) {
+      std::filesystem::remove_all(folder, ec);  // fails harmlessly while Setup still runs
+    }
+#endif
   }
 }  // namespace update

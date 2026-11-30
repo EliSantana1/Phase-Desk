@@ -29,6 +29,11 @@
 ComputerModel::ComputerModel(QObject* object)
     : QAbstractListModel(object)
 {
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("hostUpdateIgnored"));
+    for (const QString& uuid : settings.childKeys()) {
+        m_IgnoredHostUpdates.insert(uuid, settings.value(uuid).toString());
+    }
 }
 
 void ComputerModel::initialize(ComputerManager* computerManager)
@@ -164,6 +169,12 @@ QVariant ComputerModel::data(const QModelIndex& index, int role) const
         return !(computer->serverCodecModeSupport & SCM_PYROWAVE) ? 0 : computer->pyrowaveTestable ? 2 : 1;
     case VirtualDisplayRole:
         return computer->virtualDisplayCapable;
+    case HostUpdateRole: {
+        // Only for a paired host it answers for: the update is asked of it over the pairing.
+        if (computer->pairState != NvComputer::PS_PAIRED || computer->state != NvComputer::CS_ONLINE) return QString();
+        const QString update = computer->hostAppUpdate;
+        return update.isEmpty() || m_IgnoredHostUpdates.value(computer->uuid) == update ? QString() : update;
+    }
     case DetailsRole: {
         QString state, pairState;
 
@@ -254,6 +265,7 @@ QHash<int, QByteArray> ComputerModel::roleNames() const
     names[AsleepRole] = "asleep";
     names[PyroWaveTestRole] = "pyroWaveTest";
     names[VirtualDisplayRole] = "virtualDisplay";
+    names[HostUpdateRole] = "hostUpdate";
 
     return names;
 }
@@ -524,7 +536,7 @@ QVariantList ComputerModel::records() const
         { NameRole, "name" }, { OnlineRole, "online" }, { PairedRole, "paired" }, { BusyRole, "busy" },
         { StatusUnknownRole, "statusUnknown" }, { WakeableRole, "wakeable" },
         { ServerSupportedRole, "serverSupported" }, { AddressRole, "address" }, { PyroWaveTestRole, "pyroWaveTest" },
-        { VirtualDisplayRole, "virtualDisplay" },
+        { VirtualDisplayRole, "virtualDisplay" }, { HostUpdateRole, "hostUpdate" },
     };
     QVariantList out;
     out.reserve(m_Computers.count());
@@ -562,6 +574,63 @@ void ComputerModel::handleComputerStateChanged(NvComputer* computer)
         int index = m_Computers.indexOf(computer);
         emit dataChanged(createIndex(index, 0), createIndex(index, 0));
     }
+}
+
+void ComputerModel::ignoreHostUpdate(int computerIndex)
+{
+    if (computerIndex < 0 || computerIndex >= m_Computers.count())
+        return;
+    NvComputer* computer = m_Computers[computerIndex];
+    QString uuid, version;
+    {
+        QReadLocker lock(&computer->lock);
+        uuid = computer->uuid;
+        version = computer->hostAppUpdate;
+    }
+    if (version.isEmpty()) return;
+    m_IgnoredHostUpdates.insert(uuid, version);
+    QSettings().setValue(QStringLiteral("hostUpdateIgnored/") + uuid, version);
+    emit dataChanged(index(computerIndex, 0), index(computerIndex, 0));
+}
+
+void ComputerModel::requestHostUpdate(int computerIndex)
+{
+    if (computerIndex < 0 || computerIndex >= m_Computers.count())
+        return;
+    NvComputer* computer = m_Computers[computerIndex];
+    QString uuid, version, name;
+    {
+        QReadLocker lock(&computer->lock);
+        uuid = computer->uuid;
+        version = computer->hostAppUpdate;
+        name = computer->name;
+    }
+    if (version.isEmpty()) return;
+    QPointer<ComputerModel> self(this);
+    QThreadPool::globalInstance()->start([self, computer, uuid, version, name]() {
+        bool ok = false;
+        QString message;
+        try {
+            NvHTTP http(computer);
+            http.installHostUpdate(version);
+            ok = true;
+            message = tr("%1 is installing Phase Desk Host %2. It restarts by itself in a minute.").arg(name, version);
+        } catch (const GfeHttpResponseException& e) {
+            if (e.getStatusCode() == 403) {
+                message = tr("This device isn't allowed to change host settings. To allow it, open the host's web interface, "
+                             "go to Devices, and turn on \"Change host settings\" for this device.");
+            } else if (e.getStatusCode() == 404) {
+                message = tr("The host application on %1 can't be updated from here.").arg(name);
+            } else {
+                message = QString::fromUtf8(e.getStatusMessage());
+            }
+        } catch (const QtNetworkReplyException& e) {
+            message = e.toQString();
+        }
+        QMetaObject::invokeMethod(qApp, [self, uuid, ok, message]() {
+            if (self) emit self->hostUpdateResult(uuid, ok, message);
+        }, Qt::QueuedConnection);
+    });
 }
 
 void ComputerModel::requestIdleTimeout(int computerIndex, int setMinutes)

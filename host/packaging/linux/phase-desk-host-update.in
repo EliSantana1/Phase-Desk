@@ -1,0 +1,105 @@
+#!/bin/bash
+# Phase Desk Host updates itself (phase-desk-host-update.service, as root). Finds the newest
+# Phase Desk release on GitHub, downloads the host package (and the Compatibility Options
+# package when that is installed), checks each file's SHA-256 against GitHub's own digest,
+# checks that it really is a Phase Desk Host package, and installs it with pacman.
+# Nothing but "start" comes from the host: what to install is decided here.
+# Progress for the host (web console, Phase Desk): /run/phase-desk-host-update/status, one of
+# downloading, installing, done, or "failed: <reason for the user>".
+set -uo pipefail
+
+readonly REPO='@SUNSHINE_REPO_OWNER@/@SUNSHINE_REPO_NAME@'
+readonly API="https://api.github.com/repos/$REPO/releases"
+readonly DOWNLOADS="https://github.com/$REPO/releases/download/"
+readonly STATUS_DIR=/run/phase-desk-host-update
+readonly CACHE=/var/cache/phase-desk-host-update
+ARCH=$(uname -m)
+readonly ARCH
+
+status() {
+  install -d -m 755 "$STATUS_DIR"
+  printf '%s\n' "$1" > "$STATUS_DIR/status.tmp" && chmod 644 "$STATUS_DIR/status.tmp" &&
+    mv -f "$STATUS_DIR/status.tmp" "$STATUS_DIR/status"
+}
+
+fail() {
+  status "failed: $1"
+  echo "Phase Desk Host update failed: $1" >&2
+  exit 1
+}
+
+github() {
+  curl -fsSL --proto '=https' --proto-redir '=https' --max-time 30 \
+    -H 'Accept: application/vnd.github+json' -H 'User-Agent: PhaseDeskHost-updater' "$1"
+}
+
+# fetch RELEASE_JSON NAME: downloads that release file into the cache and prints its path.
+# Exit 1: not found or not downloaded; 2: its SHA-256 doesn't match GitHub's digest.
+fetch() {
+  local line url digest file
+  line=$(jq -r --arg n "$2" \
+    '.assets[] | select(.name == $n and .state == "uploaded") | "\(.browser_download_url) \(.digest // "")"' <<<"$1" | head -n 1)
+  url=${line%% *}
+  digest=${line#* }
+  digest=${digest#sha256:}
+  [[ "$url" == "$DOWNLOADS"* && "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  file="$CACHE/$2"
+  curl -fsSL --proto '=https' --proto-redir '=https' --max-time 1800 -o "$file" "$url" || return 1
+  if [ "$(sha256sum "$file" | cut -d ' ' -f 1)" != "$digest" ]; then
+    rm -f -- "$file"
+    return 2
+  fi
+  printf '%s\n' "$file"
+}
+
+[[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || fail "This build has no update repository."
+installed=$(pacman -Q phase-desk-host 2>/dev/null | awk '{print $2}')
+[ -n "$installed" ] || fail "Phase Desk Host was not installed with pacman."
+
+status downloading
+release=$(github "$API/latest") || fail "Could not reach GitHub. Is this computer online?"
+tag=$(jq -r '.tag_name // empty' <<<"$release")
+version=${tag#v}
+[[ "$version" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || fail "The newest release has an unexpected version ($tag)."
+installed_version=${installed#*:}
+installed_version=${installed_version%-*}
+if [ "$(vercmp "$version" "$installed_version")" -le 0 ]; then
+  status done
+  echo "Phase Desk Host $installed is up to date."
+  exit 0
+fi
+
+install -d -m 700 "$CACHE"
+rm -f -- "$CACHE"/*.pkg.tar.zst
+packages=()
+host_package=$(fetch "$release" "Phase-Desk-Host-$ARCH.pkg.tar.zst")
+case $? in
+  0) packages+=("$host_package") ;;
+  2) fail "The download was damaged. Nothing was changed." ;;
+  *) fail "The download failed. Is this computer online?" ;;
+esac
+# The Compatibility Options package must move to the same version together with the host.
+if pacman -Q phase-desk-host-compat >/dev/null 2>&1; then
+  extras=$(github "$API/tags/extras-$tag") || fail "Could not find the Compatibility Options for $version."
+  compat_package=$(fetch "$extras" "Phase-Desk-Host-Compatibility-$ARCH.pkg.tar.zst")
+  case $? in
+    0) packages+=("$compat_package") ;;
+    2) fail "The download was damaged. Nothing was changed." ;;
+    *) fail "The Compatibility Options download failed. Is this computer online?" ;;
+  esac
+fi
+for package in "${packages[@]}"; do
+  name=$(pacman -Qip "$package" 2>/dev/null | awk -F ': ' '/^Name/ {print $2; exit}')
+  case "$name" in
+    phase-desk-host | phase-desk-host-compat) ;;
+    *) fail "The download is not a Phase Desk Host package. Nothing was changed." ;;
+  esac
+done
+
+status installing
+[ -e /var/lib/pacman/db.lck ] && fail "Another program is installing packages. Try again when it's done."
+echo "Installing Phase Desk Host $version"
+pacman -U --noconfirm --needed -- "${packages[@]}" || fail "pacman could not install the update."
+rm -f -- "${packages[@]}"
+status done
+echo "Phase Desk Host is updated to $version."

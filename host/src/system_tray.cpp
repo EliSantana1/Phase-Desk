@@ -171,6 +171,7 @@ namespace system_tray {
   };
   static tray_look_e s_tray_look = tray_look_e::ready;
   static const char *tray_icon_for(tray_look_e look);
+  static void tray_update_now_cb(struct tray_menu *item);
   static void tray_style_color_cb(struct tray_menu *item);
   static void tray_style_mono_cb(struct tray_menu *item);
   static void tray_hide_cb(struct tray_menu *item);
@@ -202,7 +203,8 @@ namespace system_tray {
         //   { .text = nullptr } } },
         // { .text = "-" },
         {.text = TRAY_MSG_NO_APP_RUNNING, .cb = tray_force_stop_cb},
-        // Phase Desk Host: no upstream update checks from the tray.
+        // Phase Desk Host updates itself (menu[3]; update_available_changed()).
+        {.text = "Update Now", .disabled = 1, .cb = tray_update_now_cb},
   #if defined(__APPLE__) || defined(__MACH__)
         {.text = "Open at Login", .checkbox = 1, .cb = tray_open_at_login_cb},
   #endif
@@ -753,6 +755,33 @@ namespace system_tray {
       tray.notification_text = s_notification_text.c_str();
       tray.notification_icon = TRAY_ICON_PAUSING;
       tray.tooltip = s_notification_text.c_str();
+      tray_update(&tray);
+    });
+  }
+
+  // "Update Now" (menu[3]): enabled while a newer release can be installed.
+  static std::string s_update_text = "Update Now";
+  static std::string s_update_title, s_update_body;
+
+  static void tray_update_now_cb([[maybe_unused]] struct tray_menu *item) {
+    const std::string version = update::available_version();
+    std::string reason;
+    if (version.empty() || !update::start_install(version, reason)) {
+      s_update_title = "Phase Desk Host was not updated";
+      s_update_body = version.empty() ? std::string("There is no update right now.") : reason;
+    } else {
+      s_update_title = "Updating Phase Desk Host to " + version;
+      s_update_body = "It restarts by itself when the update is installed.";
+    }
+    tray_notify(s_update_title.c_str(), s_update_body.c_str());
+  }
+
+  void update_available_changed() {
+    run_on_tray_thread([]() {
+      const std::string version = update::can_self_update() ? update::available_version() : std::string {};
+      s_update_text = version.empty() ? std::string("Update Now") : "Update to " + version;
+      tray.menu[3].text = s_update_text.c_str();
+      tray.menu[3].disabled = version.empty() ? 1 : 0;
       tray_update(&tray);
     });
   }

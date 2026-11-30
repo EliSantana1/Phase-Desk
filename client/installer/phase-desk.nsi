@@ -60,13 +60,21 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0"
 
 !define PS `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NonInteractive -NoProfile -ExecutionPolicy Bypass`
 
-; Files in use can't be replaced: ask the user to close Phase Desk first.
+; Files in use can't be replaced: ask the user to close Phase Desk first. An update started
+; from inside the app runs silently while the app closes itself: wait up to 30 s for that.
 !macro WaitForAppClosedFunction UN
 Function ${UN}WaitForAppClosed
+  StrCpy $1 0
   retry:
   nsExec::Exec `${PS} -Command "if (Get-Process -Name PhaseDesk -ErrorAction SilentlyContinue) { exit 1 }"`
   Pop $0
   ${If} $0 == 1
+    ${If} ${Silent}
+    ${AndIf} $1 < 30
+      IntOp $1 $1 + 1
+      Sleep 1000
+      Goto retry
+    ${EndIf}
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Close ${PRODUCT}, then click Retry." /SD IDCANCEL IDRETRY retry
     Abort
   ${EndIf}

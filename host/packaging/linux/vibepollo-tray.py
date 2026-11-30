@@ -21,6 +21,8 @@ import subprocess
 import sys
 import secrets
 import threading
+import time
+import xml.etree.ElementTree as ElementTree
 
 CONTROLLER = "vibepollo-session-controller.service"
 HOST = "vibepollo.service"
@@ -157,6 +159,41 @@ def presentation(services, session=None, error=""):
     return "Running — connect a token for session status", "ready"
 
 
+UPDATE_SERVICE = "phase-desk-host-update.service"
+_update_cache = {"checked": 0.0, "version": ""}
+
+
+def available_update(port):
+    """The newer Phase Desk Host the host offers (its public serverinfo, one port below the
+    Web UI), checked every 5 minutes; "" when there is none."""
+    if time.monotonic() - _update_cache["checked"] < 300 and _update_cache["checked"]:
+        return _update_cache["version"]
+    version = ""
+    try:
+        connection = http.client.HTTPConnection("127.0.0.1", port - 1, timeout=3)
+        try:
+            connection.request("GET", "/serverinfo")
+            body = connection.getresponse().read(65536)
+        finally:
+            connection.close()
+        found = ElementTree.fromstring(body).findtext("PhaseDeskHostUpdate") or ""
+        if re.fullmatch(r"[0-9]+(\.[0-9]+){1,3}", found):
+            version = found
+    except Exception:
+        pass
+    _update_cache.update(checked=time.monotonic(), version=version)
+    return version
+
+
+def run_update():
+    # The update service checks and installs the newest release itself; the desktop's polkit
+    # agent asks for an administrator's password first.
+    result = subprocess.run(["/usr/bin/systemctl", "start", "--no-block", UPDATE_SERVICE],
+                            capture_output=True, text=True, timeout=300)
+    if result.returncode:
+        raise ApiError(result.stderr.strip() or "The update could not be started")
+
+
 def poll_status(port, settings):
     services = read_services()
     session, error = None, ""
@@ -166,7 +203,8 @@ def poll_status(port, settings):
                                   settings["token"], "/api/session/status")
         except Exception as exception:
             error = str(exception)
-    return services, session, error
+    update = available_update(port) if services.get(HOST) == "active" else ""
+    return services, session, error, update
 
 
 class Settings:
@@ -392,6 +430,9 @@ def main(argv=None):
     forget_action = menu.addAction("Forget API Token")
     refresh_action = menu.addAction("Refresh Status")
     menu.addSeparator()
+    update_action = menu.addAction("Update Now")
+    update_action.setVisible(False)
+    offered_update = ""
     icon_menu = menu.addMenu("Tray Icon")
     style_group = QActionGroup(icon_menu)
     style_group.setExclusive(True)
@@ -496,6 +537,17 @@ def main(argv=None):
         close_action.setEnabled(False)
         submit("service", lambda: run_service_action(action))
 
+    def update_now():
+        version = offered_update
+        if not version or "update" in busy:
+            return
+        if QMessageBox.question(None, f"Update {APP_NAME}?",
+                                f"{APP_NAME} {version} is installed now, and the host restarts when it's done. "
+                                "Linux asks for an administrator's password first.") != QMessageBox.StandardButton.Yes:
+            return
+        update_action.setEnabled(False)
+        submit("update", run_update)
+
     def close_application():
         if not settings.get("token"):
             connect_token()
@@ -557,7 +609,7 @@ def main(argv=None):
                                     api_request(args.port, fingerprint, token, "/api/session/status")))
 
     def completed(kind, result, error):
-        nonlocal last_state
+        nonlocal last_state, offered_update
         accepted, result = requests.finish(kind, result)
         if not accepted:
             # finish() has retired this request. Admission defers the refresh
@@ -586,8 +638,16 @@ def main(argv=None):
                 QMessageBox.warning(None, APP_NAME, "Connected for this session, but could not save the token: " + str(error))
             epoch.advance()
             poll()
+        elif kind == "update":
+            if not args.no_notifications and tray.isVisible():
+                tray.showMessage(APP_NAME, "Installing the update. The host restarts by itself when it's done.")
+            poll()
         elif kind == "poll":
-            services, session, api_error = result
+            services, session, api_error, update = result
+            offered_update = update
+            update_action.setText(f"Update to {update}" if update else "Update Now")
+            update_action.setVisible(bool(update))
+            update_action.setEnabled(bool(update) and "update" not in busy)
             label, icon = presentation(services, session, api_error)
             detail = f"Host: {services.get(HOST, 'unknown')}\nController: {services.get(CONTROLLER, 'unknown')}"
             if api_error:
@@ -621,6 +681,7 @@ def main(argv=None):
         action.triggered.connect(lambda checked=False, style=style: set_icon_style(style))
     hide_action.triggered.connect(hide_tray_icon)
     close_action.triggered.connect(close_application)
+    update_action.triggered.connect(update_now)
     start_action.triggered.connect(lambda: service_action("start"))
     restart_action.triggered.connect(lambda: service_action("restart"))
     stop_action.triggered.connect(lambda: service_action("stop"))

@@ -1,0 +1,11 @@
+// Phase Desk Host (its service user) may start its own update, and nothing else. The update
+// service decides what to install itself: the newest Phase Desk release, checked first.
+// Anyone else needs an administrator's password, as for any other service.
+polkit.addRule(function (action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") == "phase-desk-host-update.service" &&
+        action.lookup("verb") == "start" &&
+        subject.user == "vibepollo") {
+        return polkit.Result.YES;
+    }
+});

@@ -1,0 +1,13 @@
+[Unit]
+Description=Phase Desk Host update (installs the newest release)
+Documentation=https://github.com/EliSantana1/Phase-Desk
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# Started on demand only: by the host (its own user may, see
+# 50-phase-desk-host-update.rules) or by an administrator. A unit of its own, so the
+# update keeps going while the package restarts the host.
+Type=oneshot
+ExecStart=/usr/libexec/vibeshine/phase-desk-host-update
+TimeoutStartSec=30min

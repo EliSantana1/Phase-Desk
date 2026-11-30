@@ -117,24 +117,53 @@ Pick an accent color in **Settings → Appearance**:
 
 ## Download
 
-Get both apps from the [latest release](../../releases/latest).
+From the [latest release](../../releases/latest):
 
-| | Windows | Linux |
-|---|---|---|
-| **Phase Desk** (client) | Installer for x64 or ARM64 | Flatpak bundle |
-| **Phase Desk Host** | Installer for x64 or ARM64 | Arch Linux package |
+- **Windows** (Intel/AMD and ARM): `Phase-Desk-Setup-<version>.exe` installs Phase Desk, Phase
+  Desk Host, or both.
+- **Linux, Phase Desk** (any distribution with Flatpak): `Phase-Desk-x86_64.flatpak`, or the
+  command below.
+- **Linux, Phase Desk Host** (Arch Linux): `Phase-Desk-Host-x86_64.pkg.tar.zst`, or the command
+  below.
+
+Phase Desk is the app you connect from. Phase Desk Host goes on the computer you want to reach.
+
+## Installing
+
+**Windows**
+
+1. Download `Phase-Desk-Setup-<version>.exe` from the [latest release](../../releases/latest).
+2. Double-click it and choose Phase Desk, Phase Desk Host, or both. Windows asks for permission:
+   click **Yes**.
+
+The installer isn't code-signed yet, so Windows may show a SmartScreen warning the first time:
+click **More info**, then **Run anyway**.
+
+**Linux, Phase Desk.** Copy this into a terminal:
+
+```
+flatpak install --user -y https://elisantana1.github.io/Phase-Desk/phase-desk.flatpakref
+```
+
+**Linux, Phase Desk Host** (Arch Linux). Copy this into a terminal; it asks for your password:
+
+```
+curl -L -o /tmp/Phase-Desk-Host.pkg.tar.zst https://github.com/EliSantana1/Phase-Desk/releases/latest/download/Phase-Desk-Host-x86_64.pkg.tar.zst && sudo pacman -U /tmp/Phase-Desk-Host.pkg.tar.zst
+```
 
 ## Getting Started
 
-1. **On the PC you want to reach**, install Phase Desk Host.
-    - Windows: run the installer.
-    - Arch Linux: `sudo pacman -U phase-desk-host-<version>-x86_64.pkg.tar.zst`
-2. Open the host's web console at `https://localhost:47990` and create its login.
-3. **On the device you connect from**, install Phase Desk.
-    - Windows: run the installer.
-    - Linux: `flatpak install phase-desk.flatpak`
-4. Open Phase Desk. The host appears under **Computers**. Select it, then enter the PIN that Phase
-   Desk shows into the host's web console.
+1. **On the computer you want to reach**, open Phase Desk Host (on Windows from the Start menu, on
+   Linux at `https://localhost:47990` in a browser) and create its login.
+2. **On the computer you connect from**, open Phase Desk. The host shows up under **Computers**:
+   select it.
+3. Type the PIN that Phase Desk shows into Phase Desk Host's page.
+
+## Updates
+
+Phase Desk tells you when there's a new version: click **Update Now** and it updates itself.
+Phase Desk Host updates itself too, from its tray icon, its web page, or from Phase Desk (on that
+computer's card). Updates can be turned off in each app's settings.
 
 ## Requirements
 

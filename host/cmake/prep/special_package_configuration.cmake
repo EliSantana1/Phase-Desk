@@ -25,6 +25,8 @@ if(UNIX AND NOT APPLE)
             message(FATAL_ERROR "libvirtualgamepad Linux DualSense sources are unavailable")
         endif()
         configure_file(packaging/linux/phase-desk-usb-input-install.in phase-desk-usb-input-install @ONLY)
+        # Phase Desk Host updates itself from the same repository its update checks use.
+        configure_file(packaging/linux/phase-desk-host-update.in phase-desk-host-update @ONLY)
         configure_file("${PHASEDESK_USB_INPUT_SOURCE_DIR}/dkms.conf.in" phase-desk-usb-input-dkms.conf @ONLY)
         set(VIBESHINE_SYSTEM_UNIT_INSTALL_DIR "/usr/lib/systemd/system")
         set(VIBESHINE_SYSUSERS_INSTALL_DIR "/usr/lib/sysusers.d")

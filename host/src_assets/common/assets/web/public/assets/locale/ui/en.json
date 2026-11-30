@@ -7,7 +7,7 @@
         "confirm_title": "Turn On Gaming Features?",
         "confirm_body": "Compatibility Options add gaming-focused features intended for personal computers.",
         "confirm_action": "Turn On",
-        "package_missing": "Game controllers and game launch helpers also require the Phase Desk Host compatibility package (not installed).",
+        "package_missing": "Game controllers and game launch helpers also need the Compatibility Options package, which isn't installed. On Windows, run Phase Desk Setup again and select Compatibility Options. On Linux, install the Compatibility Options package from the Phase Desk release page.",
         "hidden_title": "Turned off",
         "hidden_body": "Integrations are part of Compatibility Options, which are turned off on this host.",
         "open_settings": "Open Compatibility Options"
@@ -1186,6 +1186,13 @@
         "other": "{count} active sessions."
       },
       "additionalDataUnavailable": "Additional data is unavailable",
+      "hostUpdate": {
+        "title": "Phase Desk Host {version} is available",
+        "body": "This computer has version {version}. The update installs by itself, and the host restarts when it's done.",
+        "updateNow": "Update Now",
+        "downloading": "Downloading the update…",
+        "installing": "Installing the update. The host restarts by itself in a minute."
+      },
       "attention": "Attention",
       "currentApplication": "The current application",
       "description": "Your streaming host, at a glance.",

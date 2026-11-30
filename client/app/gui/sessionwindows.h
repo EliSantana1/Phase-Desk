@@ -68,6 +68,8 @@ public:
     Q_INVOKABLE void dismiss(const QString& uuid);
     // A session window is open (or starting) for this host.
     Q_INVOKABLE bool isOpen(const QString& uuid) const;
+    // Any session window open (an update waits until they are closed).
+    Q_INVOKABLE bool anyOpen() const { return !m_Entries.isEmpty(); }
     // "Desktop" or "Virtual Display", for the card.
     Q_INVOKABLE QString detail(const QString& uuid) const;
     Q_INVOKABLE bool isEnding(const QString& uuid) const;

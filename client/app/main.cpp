@@ -55,6 +55,7 @@
 #include "cli/pair.h"
 #include "cli/commandlineparser.h"
 #include "singleinstance.h"
+#include <QThread>
 #include "path.h"
 #include "logfile.h"
 #include "backend/logsandcache.h"
@@ -1009,7 +1010,14 @@ int main(int argc, char *argv[])
     SingleInstance* singleInstance = nullptr;
     if (commandLineParserResult == GlobalCommandLineParser::NormalStartRequested) {
         singleInstance = new SingleInstance(QStringLiteral("PhaseDesk-SingleInstance"), &app);
-        if (!singleInstance->attach()) {
+        bool attached = singleInstance->attach();
+        // Started by the version it replaces, right after an update (AppUpdate): that one is
+        // closing now, so wait for it rather than raise it.
+        for (int i = 0; !attached && i < 40 && qEnvironmentVariableIsSet("PD_AFTER_UPDATE"); ++i) {
+            QThread::msleep(250);
+            attached = singleInstance->attach();
+        }
+        if (!attached) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "Another Phase Desk instance is already running; raising it and exiting.");
 

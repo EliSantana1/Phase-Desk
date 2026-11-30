@@ -57,6 +57,7 @@ depends=(
   'numactl'
   'openssl'
   'opus'
+  'polkit'
   'pyside6'
   'python>=3.9'
   'socat'

@@ -3173,6 +3173,41 @@ namespace confighttp {
     send_response(response, output_tree);
   }
 
+  // Phase Desk Host updates itself: the Overview page shows the newer release and installs it.
+  void getHostUpdate(resp_https_t response, req_https_t request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+    nlohmann::json out;
+    out["version"] = PROJECT_VERSION;
+    out["available"] = update::can_self_update() ? update::available_version() : std::string {};
+    out["state"] = update::install_state();
+    send_response(response, out);
+  }
+
+  void installHostUpdate(resp_https_t response, req_https_t request) {
+    if (!validateContentType(response, request, "application/json") || !authenticate(response, request)) {
+      return;
+    }
+    std::stringstream body;
+    body << request->content.rdbuf();
+    std::string version;
+    try {
+      const auto in = nlohmann::json::parse(body.str());
+      if (in.is_object() && in.contains("version") && in["version"].is_string()) {
+        version = in["version"].get<std::string>();
+      }
+    } catch (...) {
+    }
+    std::string reason;
+    if (version.empty() || !update::start_install(version, reason)) {
+      bad_request(response, request, reason.empty() ? "No version was given." : reason);
+      return;
+    }
+    BOOST_LOG(info) << "Update to "sv << version << " started from the web console"sv;
+    send_response(response, nlohmann::json {{"status", true}});
+  }
+
   void getNightlyUpdateMetadata(resp_https_t response, req_https_t request) {
     if (!authenticate(response, request)) {
       return;
@@ -5787,6 +5822,8 @@ namespace confighttp {
     // and the other blocking management APIs available.
     register_blocking_api_route("^/api/metadata$", "GET", getMetadata, &metadata_route_pool);
     register_blocking_api_route("^/api/updates/nightly-metadata$", "GET", getNightlyUpdateMetadata);
+    register_api_route("^/api/host-update$", "GET", getHostUpdate);
+    register_blocking_api_route("^/api/host-update$", "POST", installHostUpdate);
     register_api_route("^/api/configLocale$", "GET", getLocale);
     register_api_route("^/api/restart$", "POST", restart);
     register_api_route("^/api/quit$", "POST", quit);

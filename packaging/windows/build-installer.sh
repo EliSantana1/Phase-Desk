@@ -1,10 +1,12 @@
 #!/bin/bash
 # Phase Desk for Windows: build the NSIS installers from the staged builds.
-# Usage: build-installer.sh host|client arm64|x64
+# Usage: build-installer.sh host|client arm64|x64, or build-installer.sh setup (Phase Desk
+# Setup: the six installers of this version, for both processors, in one).
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 W=${PD_WIN_WORK:-$HOME/PhaseDeskWin}
-what=${1:?host}; arch=${2:?arm64|x64}
+what=${1:?host|client|setup}; arch=${2:-}
+[ "$what" = setup ] || [ "$arch" = arm64 ] || [ "$arch" = x64 ] || { echo "arch: arm64 or x64"; exit 1; }
 VERSION=$(sed -n 's/^pkgver=//p' "$REPO/packaging/arch/PKGBUILD")
 mkdir -p "$W/installers"
 case "$what" in
@@ -46,6 +48,29 @@ case "$what" in
       -DARCH="$arch" -DVERSION="$VERSION" -DSTAGE="$stage" \
       -DICON=$REPO/client/app/phasedesk.ico -DOUTFILE="$out" "${extra[@]}" \
       $REPO/client/installer/phase-desk.nsi
+    ;;
+  setup)
+    # Phase Desk Setup: runs the client, host and Compatibility Options installers built above
+    # for this computer's processor (packaging/windows/setup/phase-desk-setup.nsi).
+    VERSION=$(tr -d '[:space:]' < $REPO/client/app/version.txt)
+    host_version=$(sed -n 's/^pkgver=//p' "$REPO/packaging/arch/PKGBUILD")
+    [ "$VERSION" = "$host_version" ] || { echo "client $VERSION and host $host_version differ"; exit 1; }
+    I="$W/installers"
+    parts=()
+    for p in "CLIENT_X64=Phase-Desk-$VERSION-windows-x64-setup.exe" \
+             "CLIENT_ARM64=Phase-Desk-$VERSION-windows-arm64-setup.exe" \
+             "HOST_X64=Phase-Desk-Host-$VERSION-windows-x64-setup.exe" \
+             "HOST_ARM64=Phase-Desk-Host-$VERSION-windows-arm64-setup.exe" \
+             "COMPAT_X64=Phase-Desk-Host-Compatibility-Options-$VERSION-windows-x64-setup.exe" \
+             "COMPAT_ARM64=Phase-Desk-Host-Compatibility-Options-$VERSION-windows-arm64-setup.exe"; do
+      f="$I/${p#*=}"
+      [ -f "$f" ] || { echo "missing $f"; exit 1; }
+      parts+=("-D${p%%=*}=$f")
+    done
+    out="$I/Phase-Desk-Setup-$VERSION.exe"
+    NSISDIR="$W/nsis" "$W/nsis/makensis" -V2 -INPUTCHARSET UTF8 \
+      -DVERSION="$VERSION" -DICON=$REPO/client/app/phasedesk.ico -DOUTFILE="$out" "${parts[@]}" \
+      "$REPO/packaging/windows/setup/phase-desk-setup.nsi"
     ;;
   *) echo "unknown: $what"; exit 1 ;;
 esac

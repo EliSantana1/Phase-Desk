@@ -71,6 +71,9 @@ class DesktopStandins:
             def setEnabled(self, enabled):
                 self.enabled = enabled
 
+            def setVisible(self, visible):
+                self.visible = visible
+
             def setCheckable(self, checkable):
                 self.checkable = checkable
 
@@ -338,7 +341,7 @@ class TrayTests(unittest.TestCase):
             with patch.object(tray, "read_services", return_value=services):
                 settings = {"token": "private-token", "fingerprint": self.pin}
                 def label():
-                    observed, session, error = tray.poll_status(port, settings)
+                    observed, session, error, _update = tray.poll_status(port, settings)
                     return tray.presentation(observed, session, error)[0]
                 self.assertEqual(label(), "Ready")
                 current.update(activeSessions=1, appRunning=True, appName="Game")
@@ -356,7 +359,7 @@ class TrayTests(unittest.TestCase):
         services = {tray.HOST: "active", tray.CONTROLLER: "active"}
         with self.server() as (port, calls):
             with patch.object(tray, "read_services", return_value=services):
-                observed, session, error = tray.poll_status(port, {"token": "private-token", "fingerprint": "0" * 64})
+                observed, session, error, _update = tray.poll_status(port, {"token": "private-token", "fingerprint": "0" * 64})
                 self.assertIsNone(session)
                 self.assertTrue(error)
                 self.assertEqual(tray.presentation(observed, session, error)[0], "Running — session status unavailable")

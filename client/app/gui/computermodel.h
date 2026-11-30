@@ -58,7 +58,8 @@ class ComputerModel : public QAbstractListModel
         StageOpacityRole,
         AsleepRole,         // put to sleep by this client, not polled until Wake (6.2.0)
         PyroWaveTestRole,   // 0 no PyroWave · 1 PyroWave, host too old for the test · 2 testable (7.0.0)
-        VirtualDisplayRole  // the host can create a virtual display for a session
+        VirtualDisplayRole, // the host can create a virtual display for a session
+        HostUpdateRole      // Phase Desk Host there can update itself to this version ("" none or ignored)
     };
 
 public:
@@ -109,6 +110,11 @@ public:
     // The host's session idle timeout (Phase Desk Host). setMinutes >= 0 also sets it.
     // Answers with idleTimeoutReceived(uuid, ok, minutes, canChange, error).
     Q_INVOKABLE void requestIdleTimeout(int computerIndex, int setMinutes = -1);
+
+    // Phase Desk Host on that computer has an update (HostUpdateRole): ask it to install it
+    // (answers with hostUpdateResult), or ignore that version for good on this device.
+    Q_INVOKABLE void requestHostUpdate(int computerIndex);
+    Q_INVOKABLE void ignoreHostUpdate(int computerIndex);
     // The host's recent connections (Phase Desk Host). Answers with
     // connectionLogReceived(uuid, ok, enabled, entries, error).
     Q_INVOKABLE void requestConnectionLog(int computerIndex);
@@ -197,6 +203,7 @@ signals:
     void localLinkReady(const QString& uuid, const QVariantMap& result);
 
     void idleTimeoutReceived(QString uuid, bool ok, int minutes, bool canChange, QString error);
+    void hostUpdateResult(QString uuid, bool ok, QString message);
     void connectionLogReceived(QString uuid, bool ok, bool enabled, QVariantList entries, QString error);
 
     void layoutRevisionChanged();
@@ -211,6 +218,8 @@ private:
 
 
     QVector<NvComputer*> m_Computers;
+    // Host updates ignored on this device: computer uuid -> version ([hostUpdateIgnored]).
+    QHash<QString, QString> m_IgnoredHostUpdates;
     int m_LayoutRevision = 0;
     // The theme the stage pictures were last served for: each theme has its own (13/10/2026),
     // so a theme change repaints every card.

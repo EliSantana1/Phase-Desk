@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import AppUpdate 1.0
+import SessionWindows 1.0
 
 // Phase Desk: the window's content. Three pages and nothing else:
 //   0  Computers   (PhaseHome — the list of computers, and every dialog that acts on one)
@@ -164,21 +165,33 @@ FocusScope {
     }
     Rectangle {
         id: updateBar
-        visible: AppUpdate.available !== "" && appShell.currentPage === 0
+        visible: (AppUpdate.available !== "" || AppUpdate.busy) && appShell.currentPage === 0
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom; anchors.bottomMargin: 24
-        width: Math.min(updRow.implicitWidth + 32, parent.width - 32)
-        height: 52; radius: 6
+        // As wide as its content on one line; in a narrow window the buttons go under the text.
+        readonly property real naturalW: updText.implicitWidth + 16
+                                         + (AppUpdate.busy ? 0 : updNow.width + updIgnore.width + updLater.width + 30)
+        width: Math.min(naturalW + 32, parent.width - 32)
+        height: updFlow.implicitHeight + 20; radius: 6
         color: c.card; border.color: c.line; border.width: 1
-        Row {
-            id: updRow
-            anchors.centerIn: parent
+        Flow {
+            id: updFlow
+            x: 16; y: 10; width: parent.width - 32
             spacing: 10
-            Text { text: qsTr("Phase Desk %1 is available").arg(AppUpdate.available); anchors.verticalCenter: parent.verticalCenter
-                   rightPadding: 6; font.family: c.sans; font.pixelSize: 14; color: c.text }
-            UpdBtn { text: qsTr("Download"); primary: true; anchors.verticalCenter: parent.verticalCenter; onClicked: AppUpdate.openDownload() }
-            UpdBtn { text: qsTr("Ignore This Version"); anchors.verticalCenter: parent.verticalCenter; onClicked: AppUpdate.ignore() }
-            UpdBtn { text: qsTr("Not Now"); anchors.verticalCenter: parent.verticalCenter; onClicked: AppUpdate.dismiss() }
+            Text {
+                id: updText
+                text: AppUpdate.status !== "" ? AppUpdate.status : qsTr("Phase Desk %1 is available").arg(AppUpdate.available)
+                width: Math.min(implicitWidth + 6, updFlow.width); height: Math.max(32, contentHeight)
+                verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap
+                font.family: c.sans; font.pixelSize: 14; color: c.text
+            }
+            UpdBtn {
+                id: updNow; visible: !AppUpdate.busy; text: qsTr("Update Now"); primary: true
+                onClicked: SessionWindows.anyOpen() ? appShell.notice(qsTr("Close your open sessions first, then update."), 5000)
+                                                    : AppUpdate.install()
+            }
+            UpdBtn { id: updIgnore; visible: !AppUpdate.busy; text: qsTr("Ignore This Version"); onClicked: AppUpdate.ignore() }
+            UpdBtn { id: updLater; visible: !AppUpdate.busy; text: qsTr("Not Now"); onClicked: AppUpdate.dismiss() }
         }
     }
 }

@@ -52,7 +52,28 @@ Rectangle {
         function onRowsRemoved() { root._modelChanged() }
         function onModelReset() { root._modelChanged() }
         function onLayoutChanged() { root._modelChanged() }
+        function onHostUpdateResult(uuid, ok, message) {
+            if (!ok) {
+                var u = Object.assign({}, root.hostUpdating)
+                delete u[uuid]
+                root.hostUpdating = u
+            }
+            if (root.home && root.home.appShell) root.home.appShell.notice(message, ok ? 5000 : 9000)
+        }
     }
+
+    // ── Host updates ────────────────────────────────────────────────────────────────────
+    // Phase Desk Host on a computer can update itself (its serverinfo offers the version):
+    // Update Now asks that host to install it; Ignore This Version hides it here for good.
+    property var hostUpdating: ({})     // uuid -> true once the host was asked
+    function updateHost(h) {
+        if (!home || !home.computerModel) return
+        var u = Object.assign({}, hostUpdating)
+        u[h.uuid] = true
+        hostUpdating = u
+        home.computerModel.requestHostUpdate(h.index)
+    }
+    function ignoreHostUpdate(h) { if (home && home.computerModel) home.computerModel.ignoreHostUpdate(h.index) }
     // Settings that change only on the Settings page: read when this page is shown.
     function readPrefs() {
         var v = prefs.value("virtualDisplay", true)
@@ -505,6 +526,29 @@ Rectangle {
         MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.ArrowCursor; onClicked: b.clicked() }
         Accessible.role: Accessible.Button
         Accessible.name: b.text
+    }
+
+    component HostUpdateRow: Rectangle {
+        id: hu
+        property var h: null
+        readonly property string version: h && h.hostUpdate ? h.hostUpdate : ""
+        readonly property bool asked: !!(h && root.hostUpdating[h.uuid])
+        visible: version !== ""
+        height: visible ? huFlow.implicitHeight + 12 : 0
+        radius: 4; color: c.accentSoft; border.color: c.accentLine; border.width: 1
+        Flow {
+            id: huFlow
+            x: 8; y: 6; width: parent.width - 16
+            spacing: 8
+            Text {
+                text: hu.asked ? qsTr("Updating Phase Desk Host to %1…").arg(hu.version) : qsTr("Phase Desk Host %1 is available").arg(hu.version)
+                width: Math.min(implicitWidth + 4, huFlow.width); height: Math.max(28, contentHeight)
+                verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap
+                font.family: c.sans; font.pixelSize: 13; color: c.text
+            }
+            PButton { visible: !hu.asked; height: 28; implicitHeight: 28; kind: "primary"; text: qsTr("Update Now"); onClicked: root.updateHost(hu.h) }
+            PButton { visible: !hu.asked; height: 28; implicitHeight: 28; text: qsTr("Ignore This Version"); onClicked: root.ignoreHostUpdate(hu.h) }
+        }
     }
 
     component DragArea: MouseArea {
@@ -1060,6 +1104,8 @@ Rectangle {
                                 Item { visible: parent.nMain === 0; width: parent.width - 48; height: 40 }
                                 DotsButton { width: 40; height: 40; active: hostMenu.opened && hostMenu.h.index === card.h.index; onClicked: root.openMenu(this, card.h) }
                             }
+                            Item { visible: cardHostUpdate.visible; width: 1; height: 4 }
+                            HostUpdateRow { id: cardHostUpdate; h: card.h; width: parent.width }
                             Text {
                                 visible: text !== ""
                                 width: parent.width; wrapMode: Text.WordWrap
@@ -1101,7 +1147,8 @@ Rectangle {
                             id: row
                             // Taller by a line while a failed connect is explained under it.
                             readonly property real topH: Math.max(58, rowTop.height + 16)
-                            width: listCol.width; height: root.problemOf(h) !== "" ? topH + problemText.implicitHeight + 6 : topH
+                            readonly property real baseH: root.problemOf(h) !== "" ? topH + problemText.implicitHeight + 6 : topH
+                            width: listCol.width; height: baseH + (rowHostUpdate.visible ? rowHostUpdate.height + 10 : 0)
                             readonly property var h: root.hostByUuid[model.uuid] || root._blankHost
                             readonly property bool dragged: root.dragUuid !== "" && root.dragUuid === model.uuid
                             opacity: dragged ? 0.55 : 1
@@ -1117,6 +1164,7 @@ Rectangle {
                                 font.family: c.sans; font.pixelSize: 12; color: c.danger
                                 wrapMode: Text.Wrap
                             }
+                            HostUpdateRow { id: rowHostUpdate; h: row.h; x: 16; y: row.baseH - 2; width: parent.width - 32 }
                             Row {
                                 id: rowTop
                                 x: 16; y: Math.round((row.topH - height) / 2)

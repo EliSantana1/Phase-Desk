@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 
 import LinuxCaptureStatus from '@/components/settings/LinuxCaptureStatus.vue';
 import VirtualDisplayRecovery from '@/components/VirtualDisplayRecovery.vue';
+import HostUpdateNotice from '@/components/HostUpdateNotice.vue';
 import { ApiError, apiGet } from '@/api/client';
 import {
   AppButton,
@@ -389,6 +390,8 @@ onBeforeUnmount(() => {
           </RouterLink>
         </div>
       </section>
+
+      <HostUpdateNotice />
 
       <div v-if="showVigemBanner || warnings.length" class="overview-notices">
         <InlineAlert v-if="showVigemBanner" tone="warning" :title="t('config.vigem_missing_title')">

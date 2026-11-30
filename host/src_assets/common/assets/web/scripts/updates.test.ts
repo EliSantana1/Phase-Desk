@@ -45,7 +45,7 @@ function selectAvailableUpdate(...args: Parameters<typeof selectWireUpdate>) {
   return selectWireUpdate(...args);
 }
 
-const assets = [{ name: 'Phase-Desk-Host-windows-x64-setup.exe', state: 'uploaded', size: 100 }];
+const assets = [{ name: 'Phase-Desk-Setup.exe', state: 'uploaded', size: 100 }];
 function release(tag: string, prerelease = false): UpdateRelease {
   return { tag_name: tag, draft: false, prerelease, assets };
 }
@@ -138,16 +138,11 @@ test('daily identity uses version family, sequence and verified source, stable s
 test('published versioned setup and Arch package names retain stable notifications', () => {
   const current = {
     ...release('2.0.0'),
-    assets: [{ name: 'Phase-Desk-Host-2.0.0-windows-x64-setup.exe', state: 'uploaded', size: 100 }],
+    assets: [{ name: 'Phase-Desk-Setup-2.0.0.exe', state: 'uploaded', size: 100 }],
   };
   assert.equal(selectAvailableUpdate('1.18.4-stable.4', [current], false)?.tag, '2.0.0');
-  // Each Windows build looks only for its own installer.
-  const arm64 = {
-    ...release('2.0.0'),
-    assets: [{ name: 'Phase-Desk-Host-2.0.0-windows-arm64-setup.exe', state: 'uploaded', size: 100 }],
-  };
-  assert.equal(selectAvailableUpdate('1.18.4', [arm64], false, 'windows', 'aarch64')?.tag, '2.0.0');
-  assert.equal(selectAvailableUpdate('1.18.4', [arm64], false, 'windows', 'x86_64'), null);
+  // Phase Desk Setup holds x64 and ARM64.
+  assert.equal(selectAvailableUpdate('1.18.4', [current], false, 'windows', 'aarch64')?.tag, '2.0.0');
   const arch = {
     ...release('2.0.0'),
     assets: [{ name: 'vibepollo-2.0.0-1-x86_64.pkg.tar.zst', state: 'uploaded', size: 100 }],
@@ -163,7 +158,7 @@ test('draft, incomplete, malformed and incompatible packages never notify', () =
       '1.0.0',
       [
         incomplete,
-        { ...release('4.0.0'), assets: [{ name: 'Phase-Desk-Host-windows-x64-setup.exe', state: 'new', size: 0 }] },
+        { ...release('4.0.0'), assets: [{ name: 'Phase-Desk-Setup.exe', state: 'new', size: 0 }] },
         { tag_name: '5.0.0' },
         release('junk'),
       ],

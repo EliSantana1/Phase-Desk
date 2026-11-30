@@ -4452,6 +4452,14 @@ namespace nvhttp {
 
       tree.put("root.appversion", VERSION);
       tree.put("root.GfeVersion", GFE_VERSION);
+      // Phase Desk Host: its version, and the newer release it can install itself (Phase Desk
+      // shows that on this computer's card).
+      tree.put("root.PhaseDeskHostVersion", PROJECT_VERSION);
+      if (update::can_self_update()) {
+        if (const auto newer = update::available_version(); !newer.empty()) {
+          tree.put("root.PhaseDeskHostUpdate", newer);
+        }
+      }
       tree.put("root.uniqueid", http::unique_id);
       tree.put("root.HttpsPort", net::map_port(PORT_HTTPS));
       tree.put("root.HardwareMetricsVersion", metrics_supported ? 1 : 0);
@@ -7172,6 +7180,52 @@ launch_session->exact_target_hold.reset();
     tree.put("root.<xmlattr>.status_code", 200);
   }
 
+  // Phase Desk: this host's update. Any paired client reads it; clients allowed to change host
+  // settings start it with ?install=<version> (the version serverinfo offers).
+  void host_update(resp_https_t response, req_https_t request) {
+    print_req<SunshineHTTPS>(request);
+
+    pt::ptree tree;
+    auto g = util::fail_guard([&]() {
+      std::ostringstream data;
+      pt::write_xml(data, tree);
+      response->write(data.str());
+      response->close_connection_after_response = true;
+    });
+
+    auto verified_client = get_verified_cert(request);
+    if (!verified_client) {
+      tree.put("root.<xmlattr>.status_code", 403);
+      tree.put("root.<xmlattr>.status_message", "A paired TLS client identity is required");
+      return;
+    }
+    const bool can_change = has_client_perm(verified_client, PERM::manage_host);
+
+    auto args = request->parse_query_string();
+    const auto install = args.find("install");
+    if (install != args.end()) {
+      if (!can_change) {
+        log_permission_denied("HostUpdate"sv, "Change host settings"sv, verified_client);
+        tree.put("root.<xmlattr>.status_code", 403);
+        tree.put("root.<xmlattr>.status_message", permission_denied_status_message(verified_client, "Change host settings"sv));
+        return;
+      }
+      std::string reason;
+      if (!update::start_install(install->second, reason)) {
+        tree.put("root.<xmlattr>.status_code", 409);
+        tree.put("root.<xmlattr>.status_message", reason);
+        return;
+      }
+      BOOST_LOG(info) << "Update to "sv << install->second << " started by a client"sv;
+    }
+
+    tree.put("root.version", PROJECT_VERSION);
+    tree.put("root.available", update::can_self_update() ? update::available_version() : std::string {});
+    tree.put("root.state", update::install_state());
+    tree.put("root.canChange", can_change ? 1 : 0);
+    tree.put("root.<xmlattr>.status_code", 200);
+  }
+
   // Phase Desk clients allowed to change host settings read the recent connections from the
   // session history: device, what was opened, start and end (Unix seconds; end 0: ongoing).
   void connection_log(resp_https_t response, req_https_t request) {
@@ -8089,6 +8143,11 @@ launch_session->exact_target_hold.reset();
     https_server.resource["^/phasedesk/idle-timeout$"]["GET"] = [run_blocking_nvhttp](auto resp, auto req) {
       run_blocking_nvhttp(resp, "idle_timeout", [resp, req = std::move(req)]() mutable {
         idle_timeout(std::move(resp), std::move(req));
+      });
+    };
+    https_server.resource["^/phasedesk/update$"]["GET"] = [run_blocking_nvhttp](auto resp, auto req) {
+      run_blocking_nvhttp(resp, "host_update", [resp, req = std::move(req)]() mutable {
+        host_update(std::move(resp), std::move(req));
       });
     };
     https_server.resource["^/actions/clipboard$"]["POST"] = setClipboard;

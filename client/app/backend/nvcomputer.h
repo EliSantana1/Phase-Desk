@@ -126,6 +126,10 @@ public:
     // The host applies relative mouse movement 1:1, with no acceleration of its own
     // (Phase Desk Host's PhaseDeskPointerFlat): this computer's accelerated movement is sent.
     bool pointerFlat = false;
+    // Phase Desk Host's own version and the newer one it can install itself (serverinfo's
+    // PhaseDeskHostVersion / PhaseDeskHostUpdate); empty for other hosts.
+    QString hostAppVersion;
+    QString hostAppUpdate;
     // The host can create a virtual display for a session (its /serverinfo VirtualDisplayCapable).
     // Hosts that can't, or that don't say (GFE, Sunshine without one), offer no Virtual Display.
     bool virtualDisplayCapable = false;

@@ -29,6 +29,11 @@ namespace system_tray {
   void tray_notify(const char *title, const char *text, void (*cb)() = nullptr);
 
   /**
+   * @brief Enables "Update Now" in the menu while a newer release can be installed.
+   */
+  void update_available_changed();
+
+  /**
    * @brief Callback for restarting Sunshine from the system tray.
    * @param item The tray menu item.
    */

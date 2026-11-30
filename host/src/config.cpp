@@ -1130,7 +1130,7 @@ namespace config {
     {},  // server commands
     std::chrono::hours {2},  // session_token_ttl default 2h
     std::chrono::hours {24 * 7},  // remember_me_refresh_token_ttl default 7d
-    0,  // update_check_interval_seconds: Phase Desk Host does not check upstream releases
+    86400,  // update_check_interval_seconds: once a day, Phase Desk's own releases
     true,  // session_history_enabled
     30,  // session_history_ttl_days: Phase Desk Host keeps 30 days (upstream: unlimited)
     32  // session_history_db_size_limit_mb: Phase Desk Host caps it at 32 MiB (upstream: unlimited)

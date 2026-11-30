@@ -4,6 +4,9 @@
 # flatpak, the org.flatpak.Builder app and the org.kde.Sdk 6.11 runtime).
 # The build is then started once in the background (no window) and its log checked for QML
 # errors; with any, phase-desk.flatpak is removed so a broken build can't be installed.
+# With the Phase Desk signing key (PD_FLATPAK_GPG_HOME, default ~/PhaseDesk-build/flatpak-gpg)
+# repo/ is signed and the bundle points at the update repository (publish-pages.sh puts repo/
+# there): a Phase Desk installed from it updates itself (Update Now, or any Flatpak update).
 cd "$(dirname "$0")" || exit 1
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 git -C ../.. log --oneline -1 2>/dev/null
@@ -51,4 +54,18 @@ if [ "$started" -eq 0 ]; then
 fi
 echo "START CHECK OK"
 
-flatpak build-bundle repo phase-desk.flatpak local.phasedesk.PhaseDesk && echo "BUNDLE OK"
+REPO_URL=https://elisantana1.github.io/Phase-Desk/repo/
+RUNTIME_REPO=https://dl.flathub.org/repo/flathub.flatpakrepo
+KEYHOME=${PD_FLATPAK_GPG_HOME:-$HOME/PhaseDesk-build/flatpak-gpg}
+if [ -d "$KEYHOME" ]; then
+  KEY=$(gpg --homedir "$KEYHOME" --list-secret-keys --with-colons | awk -F: '/^fpr/ {print $10; exit}')
+  flatpak build-sign repo local.phasedesk.PhaseDesk --gpg-sign="$KEY" --gpg-homedir="$KEYHOME" &&
+    flatpak build-update-repo repo --title="Phase Desk" --gpg-sign="$KEY" --gpg-homedir="$KEYHOME" \
+      --generate-static-deltas --prune --prune-depth=1 > /dev/null &&
+    flatpak build-bundle repo phase-desk.flatpak local.phasedesk.PhaseDesk \
+      --repo-url="$REPO_URL" --runtime-repo="$RUNTIME_REPO" --gpg-keys=phase-desk.gpg &&
+    echo "BUNDLE OK (signed; updates from $REPO_URL)"
+else
+  flatpak build-bundle repo phase-desk.flatpak local.phasedesk.PhaseDesk --runtime-repo="$RUNTIME_REPO" &&
+    echo "BUNDLE OK (unsigned, no updates: no signing key at $KEYHOME)"
+fi

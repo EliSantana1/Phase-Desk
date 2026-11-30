@@ -4,6 +4,7 @@
 #include "settings/playtime.h"
 #include "pdnetwork.h"
 
+#include <QRegularExpression>
 #include <QUdpSocket>
 #include <QHostInfo>
 #include <QNetworkInterface>
@@ -306,6 +307,12 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
     this->pyrowaveHostLinkMbps = validLink && hostLink <= 400000 ? hostLink : 0;
     // PyroWave Test (7.0.0): Vibeshine/Vibepollo 2.0.1 announce their paired UDP probe here.
     this->pointerFlat = NvHTTP::getXmlString(serverInfo, "PhaseDeskPointerFlat") == "1";
+    this->hostAppVersion = NvHTTP::getXmlString(serverInfo, "PhaseDeskHostVersion");
+    {
+        static const QRegularExpression plain(QStringLiteral("^[0-9]+(\\.[0-9]+){1,3}$"));
+        const QString hostUpdate = NvHTTP::getXmlString(serverInfo, "PhaseDeskHostUpdate");
+        this->hostAppUpdate = plain.match(hostUpdate).hasMatch() ? hostUpdate : QString();
+    }
     {
         const QString capable = NvHTTP::getXmlString(serverInfo, "VirtualDisplayCapable");
         this->virtualDisplayCapable = capable == QLatin1String("1") || capable.compare(QLatin1String("true"), Qt::CaseInsensitive) == 0;
@@ -867,6 +874,8 @@ bool NvComputer::update(const NvComputer& that)
     ASSIGN_IF_CHANGED(pyrowaveHostLinkMbps);
     ASSIGN_IF_CHANGED(pyrowaveTestable);
     ASSIGN_IF_CHANGED(pointerFlat);
+    ASSIGN_IF_CHANGED(hostAppVersion);
+    ASSIGN_IF_CHANGED(hostAppUpdate);
     ASSIGN_IF_CHANGED(virtualDisplayCapable);
     ASSIGN_IF_CHANGED(virtualDisplayKnown);
     ASSIGN_IF_CHANGED(virtualDisplayUnavailable);

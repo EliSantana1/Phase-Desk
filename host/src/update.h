@@ -82,4 +82,27 @@ namespace update {
    * Callback used by tray notifications to open the release page last notified to the user.
    */
   void open_last_notified_release_page();
+
+  // ---- Phase Desk Host updates itself ---------------------------------------------------
+  // From the web console, the tray, or a paired Phase Desk client allowed to change host
+  // settings. Windows: downloads Phase-Desk-Setup-<version>.exe from the release, checks its
+  // SHA-256 against GitHub's digest and runs it ("/S /UPDATE=host"). Linux (Arch package):
+  // starts phase-desk-host-update.service, which does the same with the package, as root.
+
+  /// The newest stable release that is newer than this host, without "v"; "" when there is
+  /// none (or no check has finished yet).
+  std::string available_version();
+
+  /// Whether this host was installed in a way that lets it update itself.
+  bool can_self_update();
+
+  /// "" (nothing running), "downloading", "installing", or "failed: <reason for the user>".
+  std::string install_state();
+
+  /// Starts installing `version`, which must be available_version(). False, with a reason
+  /// for the user, when it can't start.
+  bool start_install(const std::string &version, std::string &reason);
+
+  /// Removes installers an earlier update downloaded (Windows; called periodically).
+  void cleanup_downloads();
 }  // namespace update

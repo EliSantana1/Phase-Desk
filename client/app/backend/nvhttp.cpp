@@ -397,6 +397,17 @@ NvHTTP::idleTimeout(int setMinutes, bool* canChange)
     return getXmlString(response, "minutes").toInt();
 }
 
+void
+NvHTTP::installHostUpdate(const QString& version)
+{
+    QString response =
+            openConnectionToString(m_BaseUrlHttps,
+                                   "phasedesk/update",
+                                   QStringLiteral("install=%1").arg(QString::fromLatin1(QUrl::toPercentEncoding(version))),
+                                   REQUEST_TIMEOUT_MS);
+    verifyResponseStatus(response);
+}
+
 QVariantList
 NvHTTP::connectionLog(bool* enabled)
 {

@@ -47,15 +47,10 @@ namespace release_selection {
 #ifdef _WIN32
     auto version = release["tag_name"].get<std::string>();
     if (version.starts_with('v')) version.erase(0, 1);
-#if defined(_M_ARM64) || defined(__aarch64__)
-    const std::string arch = "arm64";
-#else
-    const std::string arch = "x64";
-#endif
-    // Phase Desk Host installers: Phase-Desk-Host-<version>-windows-<x64|arm64>-setup.exe, or the
-    // version-less Phase-Desk-Host-windows-<x64|arm64>-setup.exe that any tag may carry.
-    const bool package = asset(release, "Phase-Desk-Host-windows-" + arch + "-setup.exe") || (!nightly &&
-      asset(release, "Phase-Desk-Host-" + version + "-windows-" + arch + "-setup.exe"));
+    // Phase Desk Setup, one installer for x64 and ARM64: Phase-Desk-Setup-<version>.exe, or the
+    // version-less Phase-Desk-Setup.exe that any tag may carry.
+    const bool package = asset(release, "Phase-Desk-Setup.exe") || (!nightly &&
+      asset(release, "Phase-Desk-Setup-" + version + ".exe"));
 #elif defined(__APPLE__)
 #if defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64)
     const bool package = macos_package(release, true);

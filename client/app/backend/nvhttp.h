@@ -187,6 +187,12 @@ public:
     int
     idleTimeout(int setMinutes, bool* canChange);
 
+    // Phase Desk Host updates itself (/phasedesk/update?install=<version>), which needs the
+    // host's "Change host settings" permission. Throws as the other requests do (409: the host
+    // says why it can't, in the message; 404: a host without it).
+    void
+    installHostUpdate(const QString& version);
+
     // Phase Desk Host's recent connections (/phasedesk/connection-log), newest first: maps
     // with device, app, start and end (Unix seconds; end 0: still connected). Needs the
     // host's "Change host settings" permission; *enabled is false when the host keeps no

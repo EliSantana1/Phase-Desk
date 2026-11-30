@@ -221,7 +221,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-global-limiter.py"
             "${CMAKE_CURRENT_BINARY_DIR}/vibeshine-drm-install"
             "${CMAKE_CURRENT_BINARY_DIR}/phase-desk-usb-input-install"
+            "${CMAKE_CURRENT_BINARY_DIR}/phase-desk-host-update"
             DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
+    # Phase Desk Host updates itself: its service user may start this one unit.
+    install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/50-phase-desk-host-update.rules"
+            DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/polkit-1/rules.d")
     # Pacman loads hooks before extraction. Future upgrades use the
     # previously installed function library to abort an unsafe transaction.
     install(FILES "${CMAKE_SOURCE_DIR}/packaging/linux/Arch/vibepollo.install"
@@ -333,6 +337,7 @@ if(SYSTEMD_FOUND)
                 "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-session-exec@.service"
                 "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-session-controller.service"
                 "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo.service"
+                "${CMAKE_SOURCE_DIR}/packaging/linux/phase-desk-host-update.service"
                 DESTINATION "${VIBESHINE_SYSTEM_UNIT_INSTALL_DIR}")
         # Both the Plasma desktop and Plasma Login greeter start their own
         # KWin instance.  Publish each compositor's generated Wayland/X11
