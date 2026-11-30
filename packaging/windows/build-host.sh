@@ -63,7 +63,29 @@ build_rest() {
   fi
   rm -rf "$W/stage-$arch"
   cmake --install "$B" --prefix "$W/stage-$arch" > "$B/install.log" 2>&1 || { grep -A3 "Error" "$B/install.log" | head; return 1; }
+  strip_stage "$arch" || return 1
   echo "$arch: built and staged"
+}
+
+# Release programs carry no debug information, as upstream's release step does (Vibepollo
+# ci-windows.yml, "Strip Windows binaries": strip --strip-debug --strip-unneeded, then no
+# .debug/.zdebug section may remain). Unstripped, the display helper was 22 MB instead of 4 MB
+# and Microsoft Defender quarantined it as Trojan:Win32/Cloxer, while upstream's stripped
+# helper scanned clean (29/11/2026). Only files that have debug sections are touched, so
+# signed third-party files (drivers, NVIDIA runtime) stay byte for byte as shipped.
+strip_stage() {
+  local arch=$1 n=0 f fmt tool
+  while IFS= read -r -d '' f; do
+    if [ "$arch" = arm64 ]; then tool="$W/toolchain/bin/aarch64-w64-mingw32"
+    else fmt=$(x86_64-w64-mingw32-objdump -f "$f" 2>/dev/null | sed -n 's/.*file format //p')
+         if [ "$fmt" = pei-i386 ]; then tool=i686-w64-mingw32; else tool=x86_64-w64-mingw32; fi
+    fi
+    "$tool-objdump" -h "$f" 2>/dev/null | grep -Eq ' \.(debug|zdebug)' || continue
+    "$tool-strip" --strip-debug --strip-unneeded "$f" || { echo "could not strip $f"; return 1; }
+    if "$tool-objdump" -h "$f" | grep -Eq ' \.(debug|zdebug)'; then echo "debug sections remain in $f"; return 1; fi
+    n=$((n + 1))
+  done < <(find "$W/stage-$arch" -type f \( -iname '*.exe' -o -iname '*.dll' \) -print0)
+  echo "$arch: stripped debug information from $n programs"
 }
 
 case "$which_arch" in

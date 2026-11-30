@@ -125,7 +125,9 @@ set_target_properties(sunshine_rc_object PROPERTIES
     INCLUDE_DIRECTORIES "${SUNSHINE_WINDOWS_VERSIONINFO_DIR}"
 )
 
-function(sunshine_add_windows_versioninfo target_name)
+# Each helper program says what it is (FileDescription, shown in Task Manager and the file's
+# properties) and which product it belongs to; Microsoft asks publishers to fill these in.
+function(sunshine_add_windows_versioninfo target_name description)
     if(NOT TARGET "${target_name}")
         message(FATAL_ERROR "sunshine_add_windows_versioninfo: target not found: ${target_name}")
     endif()
@@ -135,10 +137,9 @@ function(sunshine_add_windows_versioninfo target_name)
     set(_rc_file "${SUNSHINE_WINDOWS_VERSIONINFO_DIR}/${_target_id}_versioninfo.rc")
 
     if(NOT TARGET "${_rc_target}")
-        set(_versioninfo_file_description "${target_name}")
+        set(_versioninfo_file_description "${description}")
         set(_versioninfo_internal_name "${target_name}")
         set(_versioninfo_original_filename "${target_name}.exe")
-        set(_versioninfo_product_name "${target_name}")
         configure_file(
             "${CMAKE_SOURCE_DIR}/src/platform/windows/tool_version.rc.in"
             "${_rc_file}"
@@ -159,18 +160,24 @@ function(sunshine_add_windows_versioninfo target_name)
 endfunction()
 
 foreach(_sunshine_versioned_tool IN ITEMS
-        dxgi-info
-        audio-info
-        sunshinesvc
-        playnite-launcher
-        sunshine_wgc_capture
-        sunshine_end_stream_hotkey
-        sunshine_display_helper)
-    if(TARGET "${_sunshine_versioned_tool}")
-        sunshine_add_windows_versioninfo("${_sunshine_versioned_tool}")
+        "dxgi-info|${PHASE_DESK_PRODUCT_NAME} graphics adapter report"
+        "audio-info|${PHASE_DESK_PRODUCT_NAME} audio device report"
+        "sunshinesvc|${PHASE_DESK_PRODUCT_NAME} service"
+        "playnite-launcher|${PHASE_DESK_PRODUCT_NAME} app launcher"
+        "sunshine_wgc_capture|${PHASE_DESK_PRODUCT_NAME} screen capture"
+        "sunshine_end_stream_hotkey|${PHASE_DESK_PRODUCT_NAME} end-session shortcut"
+        "sunshine_display_helper|${PHASE_DESK_PRODUCT_NAME} display settings")
+    string(REPLACE "|" ";" _sunshine_versioned_pair "${_sunshine_versioned_tool}")
+    list(GET _sunshine_versioned_pair 0 _sunshine_versioned_target)
+    list(GET _sunshine_versioned_pair 1 _sunshine_versioned_description)
+    if(TARGET "${_sunshine_versioned_target}")
+        sunshine_add_windows_versioninfo("${_sunshine_versioned_target}" "${_sunshine_versioned_description}")
     endif()
 endforeach()
 unset(_sunshine_versioned_tool)
+unset(_sunshine_versioned_pair)
+unset(_sunshine_versioned_target)
+unset(_sunshine_versioned_description)
 
 # ViGEmBus version
 set(VIGEMBUS_PACKAGED_V "1.21.442")

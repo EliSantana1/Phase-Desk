@@ -25,9 +25,9 @@ BEGIN
             VALUE "FileVersion",      "@PROJECT_VERSION_FULL@"
             VALUE "InternalName",     "@_versioninfo_internal_name@"
             VALUE "OriginalFilename", "@_versioninfo_original_filename@"
-            VALUE "ProductName",      "@_versioninfo_product_name@"
+            VALUE "ProductName",      "@PHASE_DESK_PRODUCT_NAME@"
             VALUE "ProductVersion",   "@PROJECT_VERSION_FULL@"
-            VALUE "LegalCopyright",   "https://raw.githubusercontent.com/LizardByte/Sunshine/master/LICENSE"
+            VALUE "LegalCopyright",   "Copyright (C) Phase Desk developers and the Sunshine, Apollo and Vibepollo contributors. GPL-3.0."
         END
     END
 
