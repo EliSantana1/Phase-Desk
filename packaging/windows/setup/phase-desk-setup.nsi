@@ -76,21 +76,35 @@ Var Failed    ; the parts that didn't install, for the message at the end
 !insertmacro MUI_LANGUAGE "English"
 
 ; Runs one part's installer for this computer's processor; $0 is its exit code (0: installed).
-!macro RunPart X64 ARM64 ARGS
+; Each part has its own file: a finished installer can stay locked for a moment (Windows still
+; closing or scanning it), so a shared name could not be written by the next part.
+!macro RunPart NAME X64 ARM64 ARGS
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   ${If} $Arch == "arm64"
-    File "/oname=part.exe" "${ARM64}"
+    File "/oname=${NAME}.exe" "${ARM64}"
   ${Else}
-    File "/oname=part.exe" "${X64}"
+    File "/oname=${NAME}.exe" "${X64}"
   ${EndIf}
-  ExecWait `"$PLUGINSDIR\part.exe" ${ARGS}` $0
-  Delete "$PLUGINSDIR\part.exe"
+  ExecWait `"$PLUGINSDIR\${NAME}.exe" ${ARGS}` $0
+  ; Removed as soon as it is unlocked (up to 5 seconds); Setup's temporary folder goes at the end.
+  StrCpy $1 0
+  ${Do}
+    Delete "$PLUGINSDIR\${NAME}.exe"
+    ${IfNot} ${FileExists} "$PLUGINSDIR\${NAME}.exe"
+      ${ExitDo}
+    ${EndIf}
+    IntOp $1 $1 + 1
+    ${If} $1 >= 20
+      ${ExitDo}
+    ${EndIf}
+    Sleep 250
+  ${Loop}
 !macroend
 
 Section "Phase Desk Host" SecHost
   DetailPrint "Installing Phase Desk Host…"
-  !insertmacro RunPart "${HOST_X64}" "${HOST_ARM64}" "/S"
+  !insertmacro RunPart host "${HOST_X64}" "${HOST_ARM64}" "/S"
   ${If} $0 != 0
     DetailPrint "Phase Desk Host was not installed (error $0)."
     StrCpy $Failed "$Failed$\r$\n•  Phase Desk Host (error $0)"
@@ -101,10 +115,10 @@ Section /o "Compatibility Options" SecCompat
   ${If} $Update == ""
     ; Its own page: each gaming part stays optional.
     DetailPrint "Choose the Compatibility Options to install…"
-    !insertmacro RunPart "${COMPAT_X64}" "${COMPAT_ARM64}" ""
+    !insertmacro RunPart compat "${COMPAT_X64}" "${COMPAT_ARM64}" ""
   ${Else}
     DetailPrint "Updating the Compatibility Options…"
-    !insertmacro RunPart "${COMPAT_X64}" "${COMPAT_ARM64}" "/S"
+    !insertmacro RunPart compat "${COMPAT_X64}" "${COMPAT_ARM64}" "/S"
   ${EndIf}
   ${If} $0 != 0
   ${AndIf} $0 != 1   ; 1: closed on its own page
@@ -115,7 +129,7 @@ SectionEnd
 
 Section "Phase Desk" SecClient
   DetailPrint "Installing Phase Desk…"
-  !insertmacro RunPart "${CLIENT_X64}" "${CLIENT_ARM64}" "/S"
+  !insertmacro RunPart client "${CLIENT_X64}" "${CLIENT_ARM64}" "/S"
   ${If} $0 != 0
     DetailPrint "Phase Desk was not installed (error $0)."
     StrCpy $Failed "$Failed$\r$\n•  Phase Desk (error $0)"
