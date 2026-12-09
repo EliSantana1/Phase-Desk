@@ -185,6 +185,11 @@ FocusScope {
             wakeMacDialog.pcName = h.name
             wakeMacDialog.open()
             break
+        case "stopHost":
+            stopHostDialog.pcUuid = hostUuidAt(h.index)
+            stopHostDialog.pcName = h.name
+            stopHostDialog.open()
+            break
         case "delete":
             deletePcDialog.pcUuid = hostUuidAt(h.index)
             deletePcDialog.pcName = h.name
@@ -377,6 +382,21 @@ FocusScope {
         headerText: qsTr("Test Codecs Again")
         closePolicy: Popup.CloseOnEscape
         standardButtons: Dialog.Ok
+        onClosed: home.forceActiveFocus()
+    }
+
+    NavigableMessageDialog {
+        id: stopHostDialog
+        property string pcUuid: ""
+        readonly property int pcIndex: home.hostIndexOf(pcUuid)
+        property string pcName: ""
+        headerText: qsTr("Stop Host")
+        affirmativeIsDanger: true
+        affirmativeText: qsTr("Stop Host")
+        negativeText: qsTr("Cancel")
+        text: qsTr("Stop Phase Desk Host on %1? Every stream from it ends, and it can't be started again from here: on %1, open Phase Desk Host again (or restart that computer, if it's installed).").arg(pcName)
+        standardButtons: Dialog.Yes | Dialog.No
+        onAccepted: if (pcIndex >= 0) home.computerModel.requestStopHost(pcIndex)
         onClosed: home.forceActiveFocus()
     }
 

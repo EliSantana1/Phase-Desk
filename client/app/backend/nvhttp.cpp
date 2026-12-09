@@ -408,6 +408,17 @@ NvHTTP::installHostUpdate(const QString& version)
     verifyResponseStatus(response);
 }
 
+void
+NvHTTP::stopHost()
+{
+    QString response =
+            openConnectionToString(m_BaseUrlHttps,
+                                   "phasedesk/stop",
+                                   QString(),
+                                   REQUEST_TIMEOUT_MS);
+    verifyResponseStatus(response);
+}
+
 QVariantList
 NvHTTP::connectionLog(bool* enabled)
 {

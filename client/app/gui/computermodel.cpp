@@ -633,6 +633,41 @@ void ComputerModel::requestHostUpdate(int computerIndex)
     });
 }
 
+void ComputerModel::requestStopHost(int computerIndex)
+{
+    if (computerIndex < 0 || computerIndex >= m_Computers.count())
+        return;
+    NvComputer* computer = m_Computers[computerIndex];
+    QString uuid, name;
+    {
+        QReadLocker lock(&computer->lock);
+        uuid = computer->uuid;
+        name = computer->name;
+    }
+    QPointer<ComputerModel> self(this);
+    QThreadPool::globalInstance()->start([self, computer, uuid, name]() {
+        bool ok = false;
+        QString message;
+        try {
+            NvHTTP http(computer);
+            http.stopHost();
+            ok = true;
+            message = tr("Phase Desk Host on %1 is stopping.").arg(name);
+        } catch (const GfeHttpResponseException& e) {
+            if (e.getStatusCode() == 404) {
+                message = tr("The host application on %1 can't be stopped from here. Update Phase Desk Host on it first.").arg(name);
+            } else {
+                message = QString::fromUtf8(e.getStatusMessage());
+            }
+        } catch (const QtNetworkReplyException& e) {
+            message = e.toQString();
+        }
+        QMetaObject::invokeMethod(qApp, [self, uuid, ok, message]() {
+            if (self) emit self->hostStopResult(uuid, ok, message);
+        }, Qt::QueuedConnection);
+    });
+}
+
 void ComputerModel::requestIdleTimeout(int computerIndex, int setMinutes)
 {
     if (computerIndex < 0 || computerIndex >= m_Computers.count())

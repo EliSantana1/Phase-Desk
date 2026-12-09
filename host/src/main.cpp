@@ -287,6 +287,24 @@ WINAPI BOOL ConsoleCtrlHandler(DWORD type) {
 #endif
 
 int main(int argc, char *argv[]) {
+#ifdef _WIN32
+  // Phase Desk Host portable: its files (shaders, web pages, tools) are found from the current
+  // folder, and a double-click, a shortcut or a command line may start it from another one.
+  if (config::portable_mode()) {
+    std::wstring self(MAX_PATH, L'\0');
+    for (;;) {
+      const DWORD n = GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
+      if (n == 0) break;
+      if (n < self.size()) {
+        self.resize(n);
+        std::error_code ec;
+        std::filesystem::current_path(std::filesystem::path {self}.parent_path(), ec);
+        break;
+      }
+      self.resize(self.size() * 2);
+    }
+  }
+#endif
 #ifdef __APPLE__
   // Helper that turns physical displays back on if the main process dies mid-stream.
   if (argc > 1 && argv[1] == platf::macos_virtual_display::restore_watchdog_arg) {
@@ -497,6 +515,21 @@ int main(int argc, char *argv[]) {
   }
 #endif
 
+#ifdef _WIN32
+  // Phase Desk Host portable: one copy at a time. A second start quietly ends; a restart
+  // (the old copy still exiting) waits for it.
+  static HANDLE portable_instance = nullptr;
+  if (config::portable_mode()) {
+    portable_instance = CreateMutexW(nullptr, FALSE, L"Global\\PhaseDeskHostPortable");
+    if (!portable_instance) portable_instance = CreateMutexW(nullptr, FALSE, L"Local\\PhaseDeskHostPortable");
+    const DWORD wait = portable_instance ? WaitForSingleObject(portable_instance, 15000) : WAIT_FAILED;
+    if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
+      BOOST_LOG(info) << "Phase Desk Host portable is already running; this copy ends."sv;
+      return 0;
+    }
+  }
+#endif
+
   // Display configuration is managed by the external Windows helper; no in-process init.
 
   // Construct the process-owned shutdown deadline before the session monitor.
@@ -568,7 +601,8 @@ int main(int argc, char *argv[]) {
 
 #ifdef WIN32
   // Modify relevant NVIDIA control panel settings if the system has corresponding gpu
-  if (nvprefs_instance.load()) {
+  // (never from a portable copy: it changes nothing on the PC).
+  if (!config::portable_mode() && nvprefs_instance.load()) {
     // Restore global settings to the undo file left by improper termination of sunshine.exe
     nvprefs_instance.restore_from_and_delete_undo_file_if_exists();
     // Modify application settings for sunshine.exe

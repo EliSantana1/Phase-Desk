@@ -17,6 +17,9 @@
 #include <QRegularExpression>
 #include <QTimer>
 #include <QWindow>
+#include <QFileInfo>
+#include <QDir>
+#include <string>
 
 #ifdef Q_OS_UNIX
 #include <sys/socket.h>
@@ -589,13 +592,31 @@ int main(int argc, char *argv[])
     QCoreApplication::setOrganizationDomain("phasedesk.local");
     QCoreApplication::setApplicationName("PhaseDesk");
 
-    if (QFile(QDir::currentPath() + "/portable.dat").exists()) {
+    // Portable: portable.dat beside the program, however it was started (a shortcut can start
+    // it in another folder). Everything it keeps then stays in the program's folder.
+    QString programDir = QDir::currentPath();
+#ifdef Q_OS_WIN32
+    {
+        std::wstring module(MAX_PATH, L'\0');
+        for (;;) {
+            const DWORD n = GetModuleFileNameW(nullptr, module.data(), DWORD(module.size()));
+            if (n == 0) break;
+            if (n < module.size()) {
+                module.resize(n);
+                programDir = QFileInfo(QString::fromStdWString(module)).absolutePath();
+                break;
+            }
+            module.resize(module.size() * 2);
+        }
+    }
+#endif
+    if (QFile(programDir + "/portable.dat").exists()) {
         QSettings::setDefaultFormat(QSettings::IniFormat);
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, QDir::currentPath());
-        QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, QDir::currentPath());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, programDir);
+        QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, programDir);
 
         // Initialize paths for portable mode
-        Path::initialize(true);
+        Path::initialize(true, programDir);
     }
     else {
         // Initialize paths for standard installation

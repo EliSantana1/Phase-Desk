@@ -114,6 +114,8 @@ public:
     // Phase Desk Host on that computer has an update (HostUpdateRole): ask it to install it
     // (answers with hostUpdateResult), or ignore that version for good on this device.
     Q_INVOKABLE void requestHostUpdate(int computerIndex);
+    // Stop Phase Desk Host on that computer (answers with hostStopResult).
+    Q_INVOKABLE void requestStopHost(int computerIndex);
     Q_INVOKABLE void ignoreHostUpdate(int computerIndex);
     // The host's recent connections (Phase Desk Host). Answers with
     // connectionLogReceived(uuid, ok, enabled, entries, error).
@@ -204,6 +206,7 @@ signals:
 
     void idleTimeoutReceived(QString uuid, bool ok, int minutes, bool canChange, QString error);
     void hostUpdateResult(QString uuid, bool ok, QString message);
+    void hostStopResult(QString uuid, bool ok, QString message);
     void connectionLogReceived(QString uuid, bool ok, bool enabled, QVariantList entries, QString error);
 
     void layoutRevisionChanged();

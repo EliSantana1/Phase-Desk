@@ -75,6 +75,7 @@ program = r"""
 """ + policy_include + r"""
 namespace config {
 video_t video {};
+bool portable_mode() { return false; }
 std::optional<std::string> runtime_output_name_override() { return std::nullopt; }
 }
 namespace rtsp_stream {

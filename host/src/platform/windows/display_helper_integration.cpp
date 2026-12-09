@@ -1585,6 +1585,10 @@ namespace {
     const std::function<bool()> &cancellation_predicate,
     const std::chrono::steady_clock::time_point operation_deadline,
     const bool shutdown_class_caller) {
+    // Phase Desk Host portable never changes the PC's displays.
+    if (config::portable_mode()) {
+      return false;
+    }
     if (!force_enable && !dd_feature_enabled()) {
       return false;
     }

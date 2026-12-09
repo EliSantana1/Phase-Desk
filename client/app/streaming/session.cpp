@@ -1900,6 +1900,16 @@ private:
         // Finish cleanup of the connection state
         LiStopConnection();
 
+        // Stop Host (session menu): the stream has ended; now the host itself.
+        if (m_Session->m_HostAppOnEnd == 2) {
+            NvHTTP http(m_Session->m_Computer);
+            try {
+                http.stopHost();
+            } catch (const GfeHttpResponseException&) {
+            } catch (const QtNetworkReplyException&) {
+            }
+        }
+
         // Perform a best-effort app quit
         if (shouldQuit) {
             NvHTTP http(m_Session->m_Computer);
@@ -2622,6 +2632,18 @@ void Session::setShouldExit(bool quitHostApp)
     }
 
     m_ShouldExit = true;
+}
+
+void Session::requestStopHost()
+{
+    requestEnd(false);
+    m_HostAppOnEnd = 2;
+}
+
+bool Session::hostIsPhaseDesk()
+{
+    QReadLocker lock(&m_Computer->lock);
+    return !m_Computer->hostAppVersion.isEmpty();
 }
 
 void Session::requestEnd(bool quitHostApp)

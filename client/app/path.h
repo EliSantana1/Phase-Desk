@@ -18,7 +18,8 @@ public:
     // Only safe to use directly for Qt classes
     static QString getDataFilePath(QString fileName);
 
-    static void initialize(bool portable);
+    // portableDir: the program's folder, where a portable copy keeps everything.
+    static void initialize(bool portable, const QString& portableDir = QString());
 
     // Where logs and crash dumps go (6.5.0, Settings → About → Logs & crash dumps). The choice is
     // read once in initialize(), before the log file is opened, and changed live by setLogDir().

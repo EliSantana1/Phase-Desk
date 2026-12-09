@@ -9,7 +9,7 @@
 
 namespace config {
   struct lutris_t {
-    bool enabled = true;
+    bool enabled = false;  // Phase Desk Host: off until turned on (a game library add-on)
     bool auto_sync = true;
     bool autosync_remove_uninstalled = true;
     bool include_steam = false;

@@ -101,7 +101,8 @@ type PendingAction =
   | { kind: 'golden-delete' }
   | { kind: 'terminate-virtual-display' }
   | { kind: 'revoke-session'; session: BrowserSession }
-  | { kind: 'restart' };
+  | { kind: 'restart' }
+  | { kind: 'stop' };
 
 type CrashBundlePartState = CrashBundlePart & {
   state: 'pending' | 'downloading' | 'ready' | 'failed';
@@ -571,11 +572,19 @@ const dialogCopy = computed(() => {
       tone: 'danger' as const,
     };
   }
+  if (action?.kind === 'stop') {
+    return {
+      title: t('ui.maintenance.confirm.stopTitle'),
+      description: t(metadata.value?.portable ? 'ui.maintenance.confirm.stopPortableDescription' : 'ui.maintenance.confirm.stopDescription'),
+      confirm: t('ui.maintenance.actions.stopHost'),
+      tone: 'danger' as const,
+    };
+  }
   if (action?.kind === 'restart') {
     return {
       title: t('ui.maintenance.confirm.restartTitle'),
-      description: t('ui.maintenance.confirm.restartDescription'),
-      confirm: t('ui.maintenance.actions.restartService'),
+      description: t(metadata.value?.portable ? 'ui.maintenance.confirm.restartPortableDescription' : 'ui.maintenance.confirm.restartDescription'),
+      confirm: t(metadata.value?.portable ? 'ui.maintenance.actions.restartHost' : 'ui.maintenance.actions.restartService'),
       tone: 'danger' as const,
     };
   }
@@ -641,6 +650,14 @@ async function runConfirmedAction(): Promise<void> {
         browser: sessionName(action.session),
       });
       await load();
+    } else if (action.kind === 'stop') {
+      notice.value = t('ui.maintenance.notices.stopRequested');
+      try {
+        await apiPost('/api/quit', {});
+      } catch (cause) {
+        if (cause instanceof ApiError) throw cause;
+        // A network disconnect is the expected success path: the host has stopped.
+      }
     } else {
       notice.value = t('ui.maintenance.notices.restartRequested');
       try {
@@ -970,7 +987,7 @@ onBeforeUnmount(() => {
       </section>
 
       <section
-        v-if="isWindows || isLinux"
+        v-if="(isWindows || isLinux) && !metadata?.portable"
         class="maintenance-section"
         aria-labelledby="display-recovery-title"
       >
@@ -1185,7 +1202,7 @@ onBeforeUnmount(() => {
         </form>
       </section>
 
-      <section v-if="isWindows" class="maintenance-section" aria-labelledby="service-startup-title">
+      <section v-if="isWindows && !metadata?.portable" class="maintenance-section" aria-labelledby="service-startup-title">
         <div class="maintenance-section__heading">
           <div>
             <h2 id="service-startup-title">{{ t('service_startup.title') }}</h2>
@@ -1224,13 +1241,26 @@ onBeforeUnmount(() => {
       <section class="danger-zone" aria-labelledby="restart-title">
         <div>
           <h2 id="restart-title">{{ t('troubleshooting.restart_sunshine') }}</h2>
-          <p>{{ t('ui.maintenance.restart.description') }}</p>
+          <p>{{ t(metadata?.portable ? 'ui.maintenance.restart.portableDescription' : 'ui.maintenance.restart.description') }}</p>
         </div>
         <AppButton
           icon="refresh"
-          :label="t('ui.maintenance.actions.restartService')"
+          :label="t(metadata?.portable ? 'ui.maintenance.actions.restartHost' : 'ui.maintenance.actions.restartService')"
           variant="danger"
           @click="requestAction({ kind: 'restart' })"
+        />
+      </section>
+
+      <section class="danger-zone" aria-labelledby="stop-title">
+        <div>
+          <h2 id="stop-title">{{ t('ui.maintenance.stop.title') }}</h2>
+          <p>{{ t(metadata?.portable ? 'ui.maintenance.stop.portableDescription' : 'ui.maintenance.stop.description') }}</p>
+        </div>
+        <AppButton
+          icon="stop"
+          :label="t('ui.maintenance.actions.stopHost')"
+          variant="danger"
+          @click="requestAction({ kind: 'stop' })"
         />
       </section>
     </template>

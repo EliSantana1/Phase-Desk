@@ -400,6 +400,7 @@ namespace update {
   }
 
   bool can_self_update() {
+    if (config::portable_mode()) return false;  // a new version is a new folder
 #ifdef _WIN32
     // Installed by Phase Desk Setup (its uninstall entry), not a copy run from elsewhere.
     HKEY key = nullptr;

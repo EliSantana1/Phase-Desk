@@ -1061,6 +1061,8 @@ namespace system_tray {
   }
 
   void tray_notify(const char *title, const char *text, void (*cb)()) {
+    // Phase Desk Host portable never shows a notification.
+    if (config::portable_mode()) return;
     std::string title_copy = title ? std::string {title} : std::string {};
     std::string text_copy = text ? std::string {text} : std::string {};
 

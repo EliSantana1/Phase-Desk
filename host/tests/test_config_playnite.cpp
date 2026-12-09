@@ -27,12 +27,13 @@ TEST(PlayniteConfig, Booleans_ParseCaseInsensitiveTruths) {
   EXPECT_TRUE(vars.empty());
 }
 
-TEST(PlayniteConfig, EnabledDefaultsOnAndCanBeDisabled) {
-  std::unordered_map<std::string, std::string> vars{{"playnite_enabled", "off"}};
+// Phase Desk Host: Playnite (a game library add-on) is off until turned on.
+TEST(PlayniteConfig, EnabledDefaultsOffAndCanBeEnabled) {
+  std::unordered_map<std::string, std::string> vars{{"playnite_enabled", "on"}};
   const auto parsed = config::parse_playnite(vars);
-  EXPECT_FALSE(parsed.enabled);
+  EXPECT_TRUE(parsed.enabled);
   EXPECT_TRUE(vars.empty());
-  EXPECT_TRUE(config::playnite_t{}.enabled);
+  EXPECT_FALSE(config::playnite_t{}.enabled);
 }
 
 TEST(PlayniteConfig, Integers_ValidAndClampNegatives) {

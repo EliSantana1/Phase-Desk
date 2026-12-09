@@ -349,7 +349,10 @@ onBeforeUnmount(() => {
     </PageHeader>
     <div class="visually-hidden" aria-live="polite" aria-atomic="true">{{ readiness.label }}</div>
     <VirtualDisplayRecovery
-      v-if="displayRecoverySupported(hostPlatform || system.metadata?.platform || '')"
+      v-if="
+        !system.metadata?.portable &&
+        displayRecoverySupported(hostPlatform || system.metadata?.platform || '')
+      "
       @recovered="refresh(true)"
     />
     <template v-if="loading">
@@ -430,8 +433,15 @@ onBeforeUnmount(() => {
         {{ fetchErrors.slice(1).join(' ') }}
       </InlineAlert>
 
-      <div class="overview-detail-grid">
-        <section class="overview-panel" aria-labelledby="host-metrics-title">
+      <div
+        class="overview-detail-grid"
+        :class="{ 'overview-detail-grid--single': system.metadata?.portable }"
+      >
+        <section
+          v-if="!system.metadata?.portable"
+          class="overview-panel"
+          aria-labelledby="host-metrics-title"
+        >
           <div class="overview-panel__heading">
             <div>
               <h2 id="host-metrics-title">{{ t('ui.overview.hostLoad.title') }}</h2>
@@ -628,6 +638,9 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
   gap: var(--vs-space-24);
+}
+.overview-detail-grid--single {
+  grid-template-columns: minmax(0, 1fr);
 }
 .overview-panel {
   padding: var(--vs-space-24);

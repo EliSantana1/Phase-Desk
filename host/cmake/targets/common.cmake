@@ -27,6 +27,11 @@ elseif(UNIX)
 endif()
 
 target_link_libraries(sunshine ${SUNSHINE_EXTERNAL_LIBRARIES} ${EXTRA_LIBS})
+if(WIN32 AND NOT MSVC)
+    # Phase Desk Host: no console window, however it is started (the service, or a double-click
+    # on a portable copy). The entry point stays main(); logs go to the log file as before.
+    target_link_options(sunshine PRIVATE "-Wl,--subsystem,windows")
+endif()
 if(TARGET sunshine_libvirtualdisplay_uapi)
     target_link_libraries(sunshine sunshine_libvirtualdisplay_uapi)
 endif()

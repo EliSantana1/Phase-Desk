@@ -3511,6 +3511,11 @@ namespace nvhttp {
           launch_session->virtual_display_mode_override = config::video_t::virtual_display_mode_e::disabled;
         }
       }
+      if (config::portable_mode()) {
+        // Phase Desk Host portable: always the PC's own desktop.
+        launch_session->client_virtual_display_override = false;
+        launch_session->virtual_display_mode_override = config::video_t::virtual_display_mode_e::disabled;
+      }
       launch_session->display_preparation_client_virtual_override = proc::display_policy::virtual_display_override(*launch_session);
 
       const auto original_client_name = boost::algorithm::trim_copy(launch_session->client_name);
@@ -4502,10 +4507,11 @@ namespace nvhttp {
 #if defined(_WIN32) && PHASE_DESK_VIRTUAL_DISPLAY_SUPPORTED()
       // Artemis checks /serverinfo before it offers virtual-display launches.
       // Publish the Windows capability and its current driver state for both
-      // paired and unpaired discovery requests.
-      tree.put("root.VirtualDisplayCapable", true);
-      tree.put("root.VirtualDisplayDriverReady", proc::vDisplayDriverStatus.load(std::memory_order_acquire) == VDISPLAY::DRIVER_STATUS::OK);
-      tree.put("root.VirtualDisplayHDRCapable", true);
+      // paired and unpaired discovery requests. A portable copy has no driver to use.
+      const bool vd_possible = !config::portable_mode();
+      tree.put("root.VirtualDisplayCapable", vd_possible);
+      tree.put("root.VirtualDisplayDriverReady", vd_possible && proc::vDisplayDriverStatus.load(std::memory_order_acquire) == VDISPLAY::DRIVER_STATUS::OK);
+      tree.put("root.VirtualDisplayHDRCapable", vd_possible);
 #elif defined(__linux__)
       // Independent monitor support is separate from compositor HDR capture.
       const auto display_capabilities = platf::linux_display::backend().capabilities();
@@ -7226,6 +7232,39 @@ launch_session->exact_target_hold.reset();
     tree.put("root.<xmlattr>.status_code", 200);
   }
 
+  // Phase Desk: Stop Host. Any paired device may stop the host; it answers first, then quits as
+  // the web interface's Quit does (an installed host stays stopped until the PC restarts or it
+  // is started again; a portable copy until its program is opened again).
+  void stop_host(resp_https_t response, req_https_t request) {
+    print_req<SunshineHTTPS>(request);
+
+    pt::ptree tree;
+    auto verified_client = get_verified_cert(request);
+    if (!verified_client) {
+      tree.put("root.<xmlattr>.status_code", 403);
+      tree.put("root.<xmlattr>.status_message", "A paired TLS client identity is required");
+    } else {
+      tree.put("root.<xmlattr>.status_code", 200);
+    }
+    std::ostringstream data;
+    pt::write_xml(data, tree);
+    response->write(data.str());
+    response->close_connection_after_response = true;
+    if (!verified_client) return;
+
+    BOOST_LOG(warning) << "Stop requested by a paired device: "sv << verified_client->name;
+    std::thread([]() {
+      std::this_thread::sleep_for(500ms);  // let the answer reach the device
+      proc::proc.terminate();
+#ifdef _WIN32
+      // ERROR_SHUTDOWN_IN_PROGRESS tells the service not to start it again.
+      lifetime::exit_sunshine(config::portable_mode() ? 0 : ERROR_SHUTDOWN_IN_PROGRESS, true);
+#else
+      lifetime::exit_sunshine(0, true);
+#endif
+    }).detach();
+  }
+
   // Phase Desk clients allowed to change host settings read the recent connections from the
   // session history: device, what was opened, start and end (Unix seconds; end 0: ongoing).
   void connection_log(resp_https_t response, req_https_t request) {
@@ -8143,6 +8182,11 @@ launch_session->exact_target_hold.reset();
     https_server.resource["^/phasedesk/idle-timeout$"]["GET"] = [run_blocking_nvhttp](auto resp, auto req) {
       run_blocking_nvhttp(resp, "idle_timeout", [resp, req = std::move(req)]() mutable {
         idle_timeout(std::move(resp), std::move(req));
+      });
+    };
+    https_server.resource["^/phasedesk/stop$"]["GET"] = [run_blocking_nvhttp](auto resp, auto req) {
+      run_blocking_nvhttp(resp, "stop_host", [resp, req = std::move(req)]() mutable {
+        stop_host(std::move(resp), std::move(req));
       });
     };
     https_server.resource["^/phasedesk/update$"]["GET"] = [run_blocking_nvhttp](auto resp, auto req) {

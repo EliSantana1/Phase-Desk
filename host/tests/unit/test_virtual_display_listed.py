@@ -130,8 +130,10 @@ print("ok")
 
 # A host that can't create virtual displays says so in /serverinfo and launch replies, so
 # clients offer no Virtual Display for it.
-capable = nvhttp.index('tree.put("root.VirtualDisplayCapable", true);')
-assert "#if defined(_WIN32) && PHASE_DESK_VIRTUAL_DISPLAY_SUPPORTED()" in nvhttp[capable - 300:capable]
+capable = nvhttp.index('tree.put("root.VirtualDisplayCapable", vd_possible);')
+# A portable copy (portable.dat) has no driver to use: it offers no Virtual Display either.
+assert "const bool vd_possible = !config::portable_mode();" in nvhttp[capable - 300:capable]
+assert "#if defined(_WIN32) && PHASE_DESK_VIRTUAL_DISPLAY_SUPPORTED()" in nvhttp[capable - 600:capable]
 assert nvhttp.count('#if defined(_WIN32) && PHASE_DESK_VIRTUAL_DISPLAY_SUPPORTED()\n') >= 3
 assert 'tree.put("root.VirtualDisplayCapable", false);' in nvhttp
 print("ok")

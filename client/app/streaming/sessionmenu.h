@@ -91,8 +91,9 @@ private:
         I_ST_HOSTSCALE,     // appended: shown in Stream, for a virtual display
         I_IN_AUTOCAPTURE,   // appended: shown in Input, after the cursor switch
         I_SHORTCUTS,        // appended: shows or hides the keyboard shortcut list
+        I_S_STOPHOST,       // appended: ends the stream and stops Phase Desk Host
     };
-    enum Confirm { C_NONE, C_CAD, C_LOCK, C_ALTF4, C_QUIT, C_BTNOFF };
+    enum Confirm { C_NONE, C_CAD, C_LOCK, C_ALTF4, C_QUIT, C_BTNOFF, C_STOPHOST };
 
     // Model
     Overlay::OverlayMenu buildModel() const;

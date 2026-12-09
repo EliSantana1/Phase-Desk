@@ -3389,6 +3389,7 @@ namespace VDISPLAY_SUDOVDA {
     std::stop_token stop_token,
     bool allow_reinstall
   ) {
+    if (config::portable_mode()) return false;  // portable: never restarts an installed driver
     auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
     if (!borrowed_output_mutation) return false;
     std::lock_guard<std::recursive_mutex> operation_lock(g_virtual_display_operation_mutex);

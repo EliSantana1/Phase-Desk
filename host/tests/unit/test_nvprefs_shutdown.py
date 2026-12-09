@@ -93,7 +93,7 @@ struct NullLog {
   template<class T> NullLog &operator<<(const T &) { return *this; }
 };
 #define BOOST_LOG(level) NullLog{}
-namespace config { struct { struct { std::string name; int argc = 0; char **argv = nullptr; } cmd; } sunshine; }
+namespace config { struct { struct { std::string name; int argc = 0; char **argv = nullptr; } cmd; } sunshine; bool portable_mode() { return false; } }
 std::map<std::string_view, std::function<int(const char *, int, char **)>> cmd_to_func {
   {"version", [](const char *, int, char **) { return 23; }}
 };

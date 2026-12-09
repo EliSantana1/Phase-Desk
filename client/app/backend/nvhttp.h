@@ -193,6 +193,10 @@ public:
     void
     installHostUpdate(const QString& version);
 
+    // Phase Desk Host: stop the host (any paired device). Throws as the other requests do.
+    void
+    stopHost();
+
     // Phase Desk Host's recent connections (/phasedesk/connection-log), newest first: maps
     // with device, app, start and end (Unix seconds; end 0: still connected). Needs the
     // host's "Change host settings" permission; *enabled is false when the host keeps no

@@ -52,6 +52,9 @@ Rectangle {
         function onRowsRemoved() { root._modelChanged() }
         function onModelReset() { root._modelChanged() }
         function onLayoutChanged() { root._modelChanged() }
+        function onHostStopResult(uuid, ok, message) {
+            if (root.home && root.home.appShell) root.home.appShell.notice(message, ok ? 5000 : 9000)
+        }
         function onHostUpdateResult(uuid, ok, message) {
             if (!ok) {
                 var u = Object.assign({}, root.hostUpdating)
@@ -752,6 +755,7 @@ Rectangle {
                         // The codec Automatic uses for this computer (backend/codectest.h).
                         if (hostMenu.h.paired) l.push({ k: "testCodecs", t: qsTr("Test Codecs Again") })
                         if (hostMenu.h.online) l.push({ k: "webInterface", t: qsTr("Open Host Web Interface") })
+                        if (hostMenu.h.online && hostMenu.h.paired) l.push({ k: "stopHost", t: qsTr("Stop Host…"), danger: true })
                         // Only when PyroWave is the codec this computer uses (Settings or its profile).
                         if (hostMenu.h.pyroWaveTest === 2 && hostMenu.h.online && hostMenu.h.paired
                                 && PyroWaveTest.settingsFor(hostMenu.h.uuid).pyroWave)
@@ -798,21 +802,34 @@ Rectangle {
     Popup {
         id: foundMenu
         property var h: ({})
-        padding: 6; width: 180
+        padding: 6; width: 240
         background: Rectangle { color: c.card; radius: 6; border.color: c.popupLine; border.width: 1 }
-        contentItem: Rectangle {
-            implicitHeight: 38; radius: 4
-            color: fm.containsMouse ? c.floor : "transparent"
-            Text { anchors.verticalCenter: parent.verticalCenter; x: 12; text: root.isHidden(foundMenu.h) ? qsTr("Unhide") : qsTr("Hide")
-                   font.family: c.sans; font.pixelSize: 14; color: c.text }
-            MouseArea { id: fm; objectName: "pdFoundMenuItem"; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.ArrowCursor
-                onClicked: {
-                    var l = prefs.hiddenFound.slice()
-                    var i = l.indexOf(foundMenu.h.name)
-                    if (i >= 0) l.splice(i, 1); else l.push(foundMenu.h.name)
-                    prefs.hiddenFound = l
-                    foundMenu.close()
-                } }
+        // Not paired yet: its web interface (to set its password and enter the pairing PIN),
+        // and hiding it from this list.
+        contentItem: Column {
+            Rectangle {
+                width: foundMenu.availableWidth; height: 38; radius: 4
+                visible: foundMenu.h.online === true
+                color: fw.containsMouse ? c.floor : "transparent"
+                Text { anchors.verticalCenter: parent.verticalCenter; x: 12; text: qsTr("Open Host Web Interface")
+                       font.family: c.sans; font.pixelSize: 14; color: c.text }
+                MouseArea { id: fw; objectName: "pdFoundWebItem"; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.ArrowCursor
+                    onClicked: { var h = foundMenu.h; foundMenu.close(); root.act("webInterface", h) } }
+            }
+            Rectangle {
+                width: foundMenu.availableWidth; height: 38; radius: 4
+                color: fm.containsMouse ? c.floor : "transparent"
+                Text { anchors.verticalCenter: parent.verticalCenter; x: 12; text: root.isHidden(foundMenu.h) ? qsTr("Unhide") : qsTr("Hide")
+                       font.family: c.sans; font.pixelSize: 14; color: c.text }
+                MouseArea { id: fm; objectName: "pdFoundMenuItem"; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.ArrowCursor
+                    onClicked: {
+                        var l = prefs.hiddenFound.slice()
+                        var i = l.indexOf(foundMenu.h.name)
+                        if (i >= 0) l.splice(i, 1); else l.push(foundMenu.h.name)
+                        prefs.hiddenFound = l
+                        foundMenu.close()
+                    } }
+            }
         }
     }
     function openFoundMenu(anchorItem, h) {

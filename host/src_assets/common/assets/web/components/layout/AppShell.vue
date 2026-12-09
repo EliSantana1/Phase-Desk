@@ -61,7 +61,8 @@ const navigationGroups = computed(() =>
     ...group,
     items: group.items.filter(
       (item) =>
-        system.compatibilityOptions || !gamingRoutes.has(item.to),
+        (system.compatibilityOptions || !gamingRoutes.has(item.to)) &&
+        !(system.metadata?.portable && item.to === '/stats'),
     ),
   })),
 );

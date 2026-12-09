@@ -13,6 +13,8 @@ export interface AuthStatus {
 
 export interface HostMetadata extends ReadinessMetadata {
   host_name?: string;
+  // Phase Desk Host portable (portable.dat beside the program).
+  portable?: boolean;
   compatibility_package?: boolean;
   gpus?: Array<{
     description?: string;
@@ -122,6 +124,8 @@ export const useSystemStore = defineStore('system', () => {
         apiGet<SessionStatus>('/api/session/status', { signal: AbortSignal.timeout(5000) }),
       ]);
       if (metadataResult.status === 'fulfilled') metadata.value = metadataResult.value;
+      // A portable copy never uses the gaming parts.
+      if (metadata.value?.portable === true) compatibilityOptions.value = false;
       if (sessionResult.status === 'fulfilled') session.value = sessionResult.value;
 
       const failure = [metadataResult, sessionResult].find(
@@ -140,8 +144,9 @@ export const useSystemStore = defineStore('system', () => {
       const config = await apiGet<Record<string, unknown>>('/api/config');
       const value = config?.pd_compatibility_options;
       compatibilityOptions.value =
-        value === true ||
-        ['true', '1', 'yes', 'on', 'enabled'].includes(String(value ?? '').toLowerCase());
+        metadata.value?.portable !== true &&
+        (value === true ||
+        ['true', '1', 'yes', 'on', 'enabled'].includes(String(value ?? '').toLowerCase()));
     } catch {
       compatibilityOptions.value = false;
     }

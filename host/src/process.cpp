@@ -1021,6 +1021,12 @@ namespace proc {
   }
 
   void initVDisplayDriver() {
+    // Phase Desk Host portable never uses, restarts or configures a virtual display driver,
+    // even one an installed host put on this PC.
+    if (config::portable_mode()) {
+      setVDisplayDriverStatus(VDISPLAY::DRIVER_STATUS::FAILED, VDISPLAY::DRIVER_SELECTION::UNKNOWN);
+      return;
+    }
     VDISPLAY::ensureVirtualDisplayRegistryDefaults();
     setVDisplayDriverStatus(
       VDISPLAY::DRIVER_STATUS::UNKNOWN,

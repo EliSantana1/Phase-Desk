@@ -260,6 +260,10 @@ public:
     // left to decide every other way a stream ends (closing the window, a signal, a CLI
     // launch's default).
     void requestEnd(bool quitHostApp);
+    // End the stream, then stop Phase Desk Host (the session menu's Stop Host).
+    void requestStopHost();
+    // The host is Phase Desk Host (it says its version in /serverinfo).
+    bool hostIsPhaseDesk();
     // From any thread: bring the session window to the front, with the activation token the
     // main window was given ("Show Window"; empty off Wayland). Only pushes an SDL event.
     static void requestRaise(const QString& token);
@@ -564,7 +568,7 @@ private:
     // What requestEnd() asked for: -1 = nothing (the preference decides), 0 = keep the host
     // app running, 1 = quit it. Written on the main thread before the SDL_QUIT that ends the
     // loop, read by the cleanup task that the loop's end starts.
-    int m_HostAppOnEnd = -1;
+    int m_HostAppOnEnd = -1;  // 2: keep the app, and stop Phase Desk Host after the stream
 
     bool m_AsyncConnectionSuccess;
     int m_PortTestResults;

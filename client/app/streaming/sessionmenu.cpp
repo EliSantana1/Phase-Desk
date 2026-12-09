@@ -863,6 +863,7 @@ void SessionMenu::runItem(int id)
     case I_KEY_LOCK:  m_Confirm = C_LOCK;  m_ConfirmFocus = 1; break;
     case I_KEY_ALTF4: m_Confirm = C_ALTF4; m_ConfirmFocus = 1; break;
     case I_S_QUIT:    m_Confirm = C_QUIT;  m_ConfirmFocus = 0; break;
+    case I_S_STOPHOST: m_Confirm = C_STOPHOST; m_ConfirmFocus = 0; break;
     case I_KEY_WIN:    sendChord({ VK_LWIN_ }); break;
     case I_KEY_ALTTAB:   close(); sendChord({ VK_LMENU_, VK_TAB_ }); return;
     case I_KEY_TASKVIEW: close(); sendChord({ VK_LWIN_, VK_TAB_ }); return;
@@ -1018,6 +1019,13 @@ void SessionMenu::runConfirmed(int button)
             showButton();
         }
         render();
+        return;
+    }
+    if (c == C_STOPHOST) {
+        // Cancel · Stop Host
+        if (button != 1) { render(); return; }
+        close();
+        session->requestStopHost();
         return;
     }
     if (c == C_QUIT) {
@@ -1409,6 +1417,11 @@ OverlayMenu SessionMenu::buildModel() const
     sess.items << item(I_S_RECONNECT, OverlayMenuItem::Action, QObject::tr("Reconnect"))
                << item(I_S_DISCONNECT, OverlayMenuItem::Action, QObject::tr("Disconnect"))
                << quit;
+    if (session->hostIsPhaseDesk()) {
+        OverlayMenuItem stop = item(I_S_STOPHOST, OverlayMenuItem::Action, QObject::tr("Stop Host"));
+        stop.danger = true;
+        sess.items << stop;
+    }
     OverlayMenuSection stream { QObject::tr("Stream"), QObject::tr("Quick reconnect"), {} };
     OverlayMenuItem pacing = toggle(I_ST_PACING, QObject::tr("Frame pacing"), m_Pacing == StreamingPreferences::FP_ON, pacingLocked());
     if (pacingLocked()) {
@@ -1499,6 +1512,13 @@ OverlayMenu SessionMenu::buildModel() const
             m.confirmButtons = { QObject::tr("Cancel"), QObject::tr("Turn Off") };
             break;
         }
+        case C_STOPHOST:
+            m.confirmTitle = QObject::tr("Stop Phase Desk Host?");
+            m.confirmBody = QObject::tr("This ends the stream and stops Phase Desk Host on %1. It can't be started again from here: on %1, open Phase Desk Host again (or restart that computer, if it's installed).")
+                    .arg(name);
+            m.confirmButtons = { QObject::tr("Cancel"), QObject::tr("Stop Host") };
+            m.confirmDanger = true;
+            break;
         case C_QUIT:
             m.confirmTitle = QObject::tr("Quit the Stream?");
             m.confirmBody = QObject::tr("This closes %1 on %2. Unsaved work in it may be lost. Disconnect instead to leave it running.")

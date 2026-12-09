@@ -2268,6 +2268,22 @@ void CALLBACK desktop_switch_hook_proc(HWINEVENTHOOK /*h_win_event_hook*/, DWORD
 }
 
 std::filesystem::path get_roaming_log_directory() {
+  // Phase Desk Host portable (portable.dat beside the host, one folder up from this helper in
+  // tools\): its logs stay in its own config folder, like the host's.
+  {
+    std::wstring self(MAX_PATH, L'\0');
+    const DWORD n = GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size()));
+    if (n > 0 && n < self.size()) {
+      self.resize(n);
+      const auto host_dir = std::filesystem::path {self}.parent_path().parent_path();
+      std::error_code pec;
+      if (std::filesystem::is_regular_file(host_dir / L"portable.dat", pec)) {
+        auto portable = host_dir / L"config";
+        std::filesystem::create_directories(portable, pec);
+        return pec ? std::filesystem::path {} : portable;
+      }
+    }
+  }
   PWSTR roaming_path = nullptr;
   HRESULT hr = SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_CREATE, nullptr, &roaming_path);
   if (FAILED(hr) || roaming_path == nullptr) {

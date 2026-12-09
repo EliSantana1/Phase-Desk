@@ -3240,6 +3240,8 @@ namespace confighttp {
     output_tree["status"] = true;
     // Phase Desk Host: the web UI shows which computer it manages.
     output_tree["host_name"] = config::nvhttp.sunshine_name;
+    // A portable copy: the web UI hides what it never does (tray, updates, displays, add-ons).
+    output_tree["portable"] = config::portable_mode();
     output_tree["platform"] = SUNSHINE_PLATFORM;
 #if defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64)
     output_tree["architecture"] = "aarch64";
@@ -5213,7 +5215,8 @@ namespace confighttp {
     proc::proc.terminate();
 
 #ifdef _WIN32
-    if (GetConsoleWindow() == NULL) {
+    // ERROR_SHUTDOWN_IN_PROGRESS tells the service not to start it again.
+    if (GetConsoleWindow() == NULL && !config::portable_mode()) {
       lifetime::exit_sunshine(ERROR_SHUTDOWN_IN_PROGRESS, true);
     } else
 #endif

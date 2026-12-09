@@ -1696,7 +1696,7 @@ namespace platf {
     display_helper_integration::start_watchdog();
 
     // Modify NVIDIA control panel settings again, in case they have been changed externally since sunshine launch
-    if (nvprefs_instance.load()) {
+    if (!config::portable_mode() && nvprefs_instance.load()) {
       if (!nvprefs_instance.owning_undo_file()) {
         nvprefs_instance.restore_from_and_delete_undo_file_if_exists();
       }
@@ -1833,7 +1833,8 @@ namespace platf {
   void restart() {
     // If we're running standalone, we have to respawn ourselves via CreateProcess().
     // If we're running from the service, we should just exit and let it respawn us.
-    if (GetConsoleWindow() != nullptr) {
+    // A portable copy runs standalone without a console window.
+    if (GetConsoleWindow() != nullptr || config::portable_mode()) {
       // Avoid racing with the new process by waiting until we're exiting to start it.
       atexit(restart_on_exit);
     }

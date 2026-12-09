@@ -1121,7 +1121,7 @@ namespace config {
     "ipv4",  // Address family
     {},  // Bind address
     (platf::appdata() / default_log_filename).string(),  // log file
-    true,  // notify_pre_releases
+    false,  // notify_pre_releases (Phase Desk Host: test versions only when asked for)
     false,  // legacy_ordering
     true,  // system_tray
     "color",  // tray_icon_style
@@ -1131,7 +1131,7 @@ namespace config {
     std::chrono::hours {2},  // session_token_ttl default 2h
     std::chrono::hours {24 * 7},  // remember_me_refresh_token_ttl default 7d
     86400,  // update_check_interval_seconds: once a day, Phase Desk's own releases
-    true,  // session_history_enabled
+    false,  // session_history_enabled (Phase Desk Host: no connection history unless turned on)
     30,  // session_history_ttl_days: Phase Desk Host keeps 30 days (upstream: unlimited)
     32  // session_history_db_size_limit_mb: Phase Desk Host caps it at 32 MiB (upstream: unlimited)
   };
@@ -2438,6 +2438,31 @@ namespace config {
       vars.erase(ui_only_key);
     }
 
+    // Gaming parts only with Compatibility Options: the Steam audio driver and the Vulkan HDR
+    // layer (a registry entry for games) stay off otherwise, whatever the settings file says.
+    if (!sunshine.pd_compatibility_options) {
+      audio.install_steam_drivers = false;
+      video.dd.vulkan_hdr_layer = false;
+    }
+
+    // Phase Desk Host portable: nothing to see and nothing changed on this PC (see portable_mode()).
+    if (portable_mode()) {
+      sunshine.system_tray = false;
+      sunshine.update_check_interval_seconds = 0;  // no update checks: a new version is a new folder
+      sunshine.notify_pre_releases = false;
+      sunshine.session_history_enabled = false;
+      sunshine.realtime_stats_enabled = false;
+      sunshine.hardware_metrics = false;
+      sunshine.pd_compatibility_options = false;
+      audio.install_steam_drivers = false;
+      video.dd.vulkan_hdr_layer = false;
+      video.dd.configuration_option = video_t::dd_t::config_option_e::disabled;  // never changes the PC's displays
+      video.virtual_display_mode = video_t::virtual_display_mode_e::disabled;     // no driver to use
+#ifdef _WIN32
+      playnite.enabled = false;
+#endif
+    }
+
 #ifdef _WIN32
     platf::hotkey::update_end_stream_hotkey(
       video.dd.end_stream_hotkey,
@@ -2464,6 +2489,25 @@ namespace config {
     g_hardware_metrics_config.publish({sunshine.hardware_metrics, sunshine.hardware_metrics_interval});
 #ifdef __linux__
     platf::rtx_hdr::notify_live_settings_changed();
+#endif
+  }
+
+  bool portable_mode() {
+#ifdef _WIN32
+    static const bool portable = []() {
+      std::wstring path(MAX_PATH, L'\0');
+      for (;;) {
+        const DWORD n = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (n == 0) return false;
+        if (n < path.size()) { path.resize(n); break; }
+        path.resize(path.size() * 2);
+      }
+      std::error_code ec;
+      return std::filesystem::is_regular_file(std::filesystem::path {path}.remove_filename() / L"portable.dat", ec);
+    }();
+    return portable;
+#else
+    return false;
 #endif
   }
 

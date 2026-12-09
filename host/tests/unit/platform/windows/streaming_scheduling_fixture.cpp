@@ -171,6 +171,7 @@ struct {
   void modify_global_profile() {}
   void unload() {}
 } nvprefs_instance;
+namespace config { bool portable_mode() { return false; } }
 
 #include "production.inc"
 

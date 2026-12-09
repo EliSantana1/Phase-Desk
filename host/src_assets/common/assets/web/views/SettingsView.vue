@@ -122,6 +122,18 @@ const activeCategory = ref(
     : settingsCategories[0].id,
 );
 const hostMetadata = ref<MetadataResponse>({});
+// Phase Desk Host portable shows nothing and changes nothing on its PC: the settings it ignores
+// (tray, updates, display changes and virtual displays, history, live stats, add-ons) are hidden.
+const portableHost = computed(() => (hostMetadata.value as { portable?: boolean }).portable === true);
+const portableHiddenKeys = new Set([
+  'system_tray', 'hide_tray_controls', 'tray_icon_style', 'update_check_interval', 'notify_pre_releases',
+  'pd_compatibility_options', 'install_steam_audio_drivers', 'vulkan_hdr_layer', 'hardware_metrics',
+  'hardware_metrics_interval',
+]);
+function hiddenWhenPortable(key: string): boolean {
+  if (!portableHost.value) return false;
+  return portableHiddenKeys.has(key) || ['dd_', 'virtual_display', 'remote_monitor', 'session_history', 'realtime_stats'].some((p) => key.startsWith(p));
+}
 const machineHostTrayUnavailable = computed(
   () => hostMetadata.value.platform === 'linux' && hostMetadata.value.linux?.machine_host === true,
 );
@@ -362,7 +374,9 @@ const everydayLibraryDestinations = computed(() =>
 const categoryDescription = computed(() =>
   isSearching.value
     ? t('ui.settings.search_description')
-    : t(`ui.settings.categories.${category.value.id}.description`),
+    : portableHost.value && ['everyday', 'display', 'host'].includes(category.value.id)
+      ? t(`ui.settings.categories.${category.value.id}.portableDescription`)
+      : t(`ui.settings.categories.${category.value.id}.description`),
 );
 
 const filteredGroups = computed(() => {
@@ -398,6 +412,7 @@ const filteredGroups = computed(() => {
             if (
               !matches ||
               (!system.compatibilityOptions && gamingSettingKeys.has(field.key)) ||
+              hiddenWhenPortable(field.key) ||
               (machineHostTrayUnavailable.value &&
                 (field.key === 'system_tray' || field.key === 'hide_tray_controls')) ||
               !fieldMatchesPlatform(field) ||
@@ -1187,7 +1202,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload));
             :virtual-mode="String(values.virtual_display_mode ?? '')"
           />
           <WindowsDisplayStatus
-            v-if="isWindowsHost && !isSearching && ['everyday', 'display'].includes(activeCategory)"
+            v-if="isWindowsHost && !portableHost && !isSearching && ['everyday', 'display'].includes(activeCategory)"
             :metadata="hostMetadata"
             :selected-driver="selectedWindowsDisplayDriver"
             :loading="loading"
@@ -1524,7 +1539,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload));
         </template>
 
         <section
-          v-if="(isWindowsHost || isLinuxHost) && activeCategory === 'display' && !isSearching"
+          v-if="(isWindowsHost || isLinuxHost) && !portableHost && activeCategory === 'display' && !isSearching"
           class="danger-zone"
           aria-labelledby="display-recovery-title"
         >

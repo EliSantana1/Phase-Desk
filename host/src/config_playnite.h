@@ -16,9 +16,9 @@ namespace config {
   };
 
   struct playnite_t {
-    // Keep the legacy Windows default enabled; Linux does not parse/start
-    // Playnite and exposes it as unavailable in the Steam provider status.
-    bool enabled = true;
+    // Phase Desk Host: off until turned on (a game library add-on). Linux does not
+    // parse/start Playnite and exposes it as unavailable in the Steam provider status.
+    bool enabled = false;
     bool auto_sync = true;  // enable automatic sync from Playnite
     bool sync_all_installed = false;  // include every installed game regardless of filters
     int recent_games = 10;  // N most recent games

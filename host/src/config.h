@@ -526,7 +526,7 @@ namespace config {
     std::chrono::seconds remember_me_refresh_token_ttl;  ///< Trusted device (remember-me) refresh TTL
     // Interval in seconds between automatic update checks (0 disables periodic checks)
     int update_check_interval_seconds {86400};
-    bool session_history_enabled {true};  ///< Persist stream/session history to SQLite
+    bool session_history_enabled {false};  ///< Persist stream/session history to SQLite (Phase Desk Host: off unless turned on)
     int session_history_ttl_days {0};  ///< Delete ended sessions older than this many days (0 disables age pruning)
     int session_history_db_size_limit_mb {0};  ///< Approximate live DB quota in MiB (0 disables size pruning)
     std::vector<std::string> csrf_allowed_origins;
@@ -560,6 +560,13 @@ namespace config {
   hardware_metrics_settings_t get_hardware_metrics_settings();
 
   int parse(int argc, char *argv[]);
+
+  /**
+   * @brief Phase Desk Host portable: a file named portable.dat beside the program (Windows).
+   * Such a copy installs nothing, shows nothing (no window, tray icon or notification) and
+   * changes nothing outside its own folder, whatever its settings file says.
+   */
+  bool portable_mode();
   std::unordered_map<std::string, std::string> parse_config(const std::string_view &file_content);
 
   /**

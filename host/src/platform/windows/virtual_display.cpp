@@ -791,18 +791,21 @@ namespace VDISPLAY {
   }
 
   DRIVER_STATUS openVDisplayDevice() {
+    if (config::portable_mode()) return DRIVER_STATUS::FAILED;  // portable: never a virtual display
     auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
     if (!borrowed_output_mutation) return DRIVER_STATUS::FAILED;
     return use_sunshine_driver() ? VDISPLAY_SUNSHINE::openVDisplayDevice() : VDISPLAY_SUDOVDA::openVDisplayDevice();
   }
 
   bool ensure_driver_is_ready() {
+    if (config::portable_mode()) return false;  // portable: never touches a virtual display driver
     auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
     if (!borrowed_output_mutation) return false;
     return use_sunshine_driver() ? VDISPLAY_SUNSHINE::ensure_driver_is_ready() : VDISPLAY_SUDOVDA::ensure_driver_is_ready();
   }
 
   bool startPingThread(std::function<void()> failCb) {
+    if (config::portable_mode()) return false;
     return use_sunshine_driver() ? VDISPLAY_SUNSHINE::startPingThread(std::move(failCb)) : VDISPLAY_SUDOVDA::startPingThread(std::move(failCb));
   }
 
