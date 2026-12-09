@@ -743,8 +743,13 @@ Rectangle {
                     Text { text: "Phase Desk · " + SystemProperties.versionString; font.family: c.mono; font.pixelSize: 13; color: c.text2 } }
                 SRow { label: qsTr("License"); desc: qsTr("Free software under the GNU General Public License, version 3")
                     Text { text: "GPL v3"; font.family: c.mono; font.pixelSize: 13; color: c.text2 } }
-                SRow { label: qsTr("Check for updates"); desc: qsTr("Once a day, asks GitHub whether a newer Phase Desk is out. Sends no information about you or your computers.")
+                SRow { label: qsTr("Check for updates"); desc: qsTr("About once an hour, asks GitHub whether a newer Phase Desk is out. Sends no information about you or your computers.")
                     PSwitch { checked: AppUpdate.enabled; onToggled: function (v) { AppUpdate.enabled = v } } }
+                SRow { label: qsTr("Check now")
+                    desc: AppUpdate.checking ? qsTr("Asking GitHub…")
+                          : AppUpdate.checkResult !== "" ? AppUpdate.checkResult
+                          : qsTr("Asks GitHub right away whether a newer Phase Desk is out.")
+                    PBtn { objectName: "pdCheckNow"; text: qsTr("Check Now"); onClicked: AppUpdate.checkNow() } }
             }
             // The projects Phase Desk is built on; CREDITS.md in the source code lists every
             // library and its license as well.

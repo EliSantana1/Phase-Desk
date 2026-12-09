@@ -46,8 +46,9 @@ const QString kIgnored   = QStringLiteral("update/ignored");     // "Ignore This
 const QString kSetupUrl  = QStringLiteral("update/setupUrl");    // its Phase Desk Setup (Windows)
 const QString kSetupSha  = QStringLiteral("update/setupSha256"); // and GitHub's SHA-256 of it
 
-// "Once a day", with slack so an app started at about the same time every day still checks daily.
-constexpr qint64 kIntervalSecs = 20 * 60 * 60;
+// About once an hour: the hourly timer finds the last answer at least this old. A new release
+// is offered within an hour, and GitHub's limit (60 requests an hour per address) stays far away.
+constexpr qint64 kIntervalSecs = 55 * 60;
 
 bool isNewer(const QString& version)
 {
@@ -94,8 +95,8 @@ AppUpdate* AppUpdate::get(QQmlEngine*)
 AppUpdate::AppUpdate(QObject* parent)
     : QObject(parent)
 {
-    // An app left open for days still hears about a release; check() itself keeps it to one
-    // request a day.
+    // An app left open for days still hears about a release; check() itself keeps it to about
+    // one request an hour.
     m_Timer = new QTimer(this);
     m_Timer->setInterval(60 * 60 * 1000);
     connect(m_Timer, &QTimer::timeout, this, &AppUpdate::check);
@@ -146,7 +147,31 @@ void AppUpdate::check()
     const QDateTime now = QDateTime::currentDateTimeUtc();
     const QDateTime last = QSettings().value(kLastCheck).toDateTime();
     if (last.isValid() && last <= now && last.secsTo(now) < kIntervalSecs) return;
+    request();
+}
 
+void AppUpdate::checkNow()
+{
+    if (m_Busy || qEnvironmentVariableIsSet("PD_QML_SELFTEST")) return;
+    m_UserCheck = true;
+    m_CheckResult.clear();
+    if (m_Checking) {   // an automatic check is already asking: its answer is shown
+        emit changed();
+        return;
+    }
+    request();
+    emit changed();
+}
+
+void AppUpdate::finishUserCheck(const QString& result)
+{
+    if (!m_UserCheck) return;
+    m_UserCheck = false;
+    m_CheckResult = result;
+}
+
+void AppUpdate::request()
+{
     QNetworkRequest request(QUrl(QStringLiteral("https://api.github.com/repos/%1/releases/latest").arg(kRepo)));
     request.setRawHeader("Accept", "application/vnd.github+json");
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("PhaseDesk/" VERSION_STR));
@@ -169,11 +194,15 @@ void AppUpdate::checked(QNetworkReply* reply)
         // No release published yet.
         settings.setValue(kLastCheck, QDateTime::currentDateTimeUtc());
         qInfo() << "Update check: no release yet";
+        finishUserCheck(tr("No Phase Desk release is published yet."));
+        emit changed();
         return;
     }
     if (reply->error() != QNetworkReply::NoError || status != 200) {
         // Tried again at the next start or the next hourly tick.
         qInfo() << "Update check failed:" << status << reply->errorString();
+        finishUserCheck(tr("Could not reach GitHub. Check the internet connection and try again."));
+        emit changed();
         return;
     }
 
@@ -184,6 +213,8 @@ void AppUpdate::checked(QNetworkReply* reply)
     if (release.value(QStringLiteral("draft")).toBool() || release.value(QStringLiteral("prerelease")).toBool() ||
             !plainTag.match(tag).hasMatch()) {
         qInfo() << "Update check: ignored an unexpected answer";
+        finishUserCheck(tr("GitHub gave an unexpected answer. Try again later."));
+        emit changed();
         return;
     }
 
@@ -204,6 +235,16 @@ void AppUpdate::checked(QNetworkReply* reply)
     settings.setValue(kSetupUrl, setupUrl);
     settings.setValue(kSetupSha, setupSha);
     qInfo() << "Update check: newest release" << version << (isNewer(version) ? "(newer than this app)" : "");
+    if (m_UserCheck) {
+        if (isNewer(version)) {
+            // Asked for: offer it again even if it was set aside earlier.
+            m_Dismissed = false;
+            if (settings.value(kIgnored).toString() == version) settings.remove(kIgnored);
+            finishUserCheck(tr("Phase Desk %1 is available: Update Now is on the Computers page.").arg(version));
+        } else {
+            finishUserCheck(tr("Phase Desk is up to date (%1).").arg(QStringLiteral(VERSION_STR)));
+        }
+    }
     emit changed();
 }
 
