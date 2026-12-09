@@ -56,6 +56,7 @@
   #include "src/platform/windows/frame_limiter_nvcp.h"
   #include "src/platform/windows/misc.h"
   #include "src/platform/windows/playnite_integration.h"
+  #include "src/platform/windows/portable_network.h"
   #include "src/platform/windows/rtss_integration.h"
   #include "src/platform/windows/startup_encoder_probe_policy.h"
   #include "src/platform/windows/virtual_display.h"
@@ -527,6 +528,8 @@ int main(int argc, char *argv[]) {
       BOOST_LOG(info) << "Phase Desk Host portable is already running; this copy ends."sv;
       return 0;
     }
+    // Starting the program is all it takes: it lets other computers reach it (firewall rule).
+    portable_network::ensure_allowed();
   }
 #endif
 
