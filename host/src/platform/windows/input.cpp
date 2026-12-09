@@ -257,7 +257,7 @@ namespace platf {
           // is missing, so nothing is reported.
           BOOST_LOG(debug) << "No controller driver present; Compatibility Options are off."sv;
         } else {
-          BOOST_LOG(warning) << "The controller driver is not installed or running; controllers stay unavailable until Compatibility Options are installed."sv;
+          BOOST_LOG(warning) << "The virtual game controller driver is not installed or running; controllers stay unavailable until it is installed (Phase Desk Setup, Compatibility Options, \"Virtual game controller driver\")."sv;
         }
       } else {
         driver_available = true;

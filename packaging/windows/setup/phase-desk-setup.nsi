@@ -152,24 +152,8 @@ SectionEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecClient} "Phase Desk: connect to the desktops of your other computers."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecHost} "Phase Desk Host: lets your other computers connect to this one. It starts with Windows."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecCompat} "Gaming features (game controllers and more), for personal computers, not work computers. Turn on Compatibility Options in Phase Desk Host's settings first, then run Phase Desk Setup again."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecCompat} "Gaming features for Phase Desk Host (game controllers and more), for personal computers."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
-
-; Compatibility Options only go into an installed Phase Desk Host that has them turned on in
-; its settings (read as the host reads it). $0: 1 when allowed.
-Function CompatAllowed
-  StrCpy $0 0
-  ReadRegStr $1 HKLM "${HOST_KEY}" "InstallLocation"
-  ${If} $1 == ""
-  ${OrIfNot} ${FileExists} "$1\sunshine.exe"
-    Return
-  ${EndIf}
-  nsExec::Exec `${PS} -Command "& { $$on = $$false; $$f = '$1\config\sunshine.conf'; if (Test-Path -LiteralPath $$f) { foreach ($$l in Get-Content -LiteralPath $$f) { if ($$l -match '^\s*pd_compatibility_options\s*=\s*(.*?)\s*$$') { $$v = $$matches[1]; $$on = ($$v -cin @('true','yes','enable','enabled','on')) -or $$v.Contains('1') } } }; if ($$on) { exit 0 } else { exit 1 } }"`
-  Pop $2
-  ${If} $2 == 0
-    StrCpy $0 1
-  ${EndIf}
-FunctionEnd
 
 Function .onInit
   ${If} ${IsNativeARM64}
@@ -217,14 +201,22 @@ Function .onInit
         !insertmacro UnselectSection ${SecClient}
       ${EndIf}
     ${EndIf}
-    Call CompatAllowed
-    ${If} $0 == 1
-      ${If} $R3 != ""
-        !insertmacro SelectSection ${SecCompat}
-      ${EndIf}
-    ${Else}
+    ${If} $R3 != ""
+      !insertmacro SelectSection ${SecCompat}
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; Compatibility Options go into Phase Desk Host: picking them picks it, and leaving Phase Desk
+; Host out leaves them out.
+Function .onSelChange
+  ${If} $0 == ${SecCompat}
+    ${If} ${SectionIsSelected} ${SecCompat}
+      !insertmacro SelectSection ${SecHost}
+    ${EndIf}
+  ${ElseIf} $0 == ${SecHost}
+    ${IfNot} ${SectionIsSelected} ${SecHost}
       !insertmacro UnselectSection ${SecCompat}
-      !insertmacro SetSectionFlag ${SecCompat} ${SF_RO}
     ${EndIf}
   ${EndIf}
 FunctionEnd

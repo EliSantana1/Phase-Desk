@@ -1,9 +1,9 @@
 ; Phase Desk Host Compatibility Options for Windows: NSIS installer.
 ;
 ; The gaming parts of Phase Desk Host (compatibility-files.txt), kept out of the main
-; installer so a computer gets nothing gaming-related by default. Setup runs only
-; where Phase Desk Host is installed with Compatibility Options turned on in its
-; settings; each driver is its own choice, off until the user picks it.
+; installer so a computer gets nothing gaming-related by default. Installs into an
+; installed Phase Desk Host and turns Compatibility Options on in its settings (choosing
+; to install them is the choice); each driver is its own choice, off until the user picks it.
 ;
 ; Built on any OS with makensis:
 ;   makensis -DARCH=arm64|x64 -DVERSION=0.1.0 -DSTAGE=<compatibility part of the stage>
@@ -93,16 +93,10 @@ Function .onInit
     Abort
   ${EndIf}
 
-  ; Only after the user turned Compatibility Options on (read as the host reads it).
-  nsExec::Exec `${PS} -Command "& { $$on = $$false; $$f = '$INSTDIR\config\sunshine.conf'; if (Test-Path -LiteralPath $$f) { foreach ($$l in Get-Content -LiteralPath $$f) { if ($$l -match '^\s*pd_compatibility_options\s*=\s*(.*?)\s*$$') { $$v = $$matches[1]; $$on = ($$v -cin @('true','yes','enable','enabled','on')) -or $$v.Contains('1') } } }; if ($$on) { exit 0 } else { exit 1 } }"`
-  Pop $0
-  ${If} $0 != 0
-    MessageBox MB_ICONSTOP "Turn on Compatibility Options in the ${HOST} settings first.$\r$\n$\r$\nThey are gaming features, meant for personal computers, not work computers." /SD IDOK
-    Abort
-  ${EndIf}
-
   Call SelectSilentDrivers
 FunctionEnd
+
+Var SettingChanged   ; 1: Compatibility Options were turned on now, so the host restarts at the end
 
 Function un.onInit
   ${DisableX64FSRedirection}
@@ -135,6 +129,17 @@ Section "Compatibility Options files (required)" SecFiles
   WriteRegStr HKLM "${UNINSTALL_KEY}" "QuietUninstallString" `"$INSTDIR\${UNINSTALLER}" /S`
   WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoRepair" 1
+
+  ; Turn Compatibility Options on in the host's settings (read and written as the host reads
+  ; them: "pd_compatibility_options = <bool>" in config\sunshine.conf). Exit 10: changed.
+  DetailPrint "Turning Compatibility Options on in ${HOST}'s settings"
+  nsExec::Exec `${PS} -Command "& { $$f = '$INSTDIR\config\sunshine.conf'; $$lines = @(); if (Test-Path -LiteralPath $$f) { $$lines = @(Get-Content -LiteralPath $$f) }; $$on = $$false; $$found = $$false; $$out = @(foreach ($$l in $$lines) { if ($$l -match '^\s*pd_compatibility_options\s*=\s*(.*?)\s*$$') { $$found = $$true; $$v = $$matches[1]; if (($$v -cin @('true','yes','enable','enabled','on')) -or $$v.Contains('1')) { $$on = $$true; $$l } else { 'pd_compatibility_options = true' } } else { $$l } }); if ($$on) { exit 0 }; if (-not $$found) { $$out += 'pd_compatibility_options = true' }; New-Item -ItemType Directory -Force -Path (Split-Path -LiteralPath $$f) | Out-Null; [IO.File]::WriteAllLines($$f, [string[]]$$out, (New-Object Text.UTF8Encoding $$false)); exit 10 }"`
+  Pop $0
+  ${If} $0 == 10
+    StrCpy $SettingChanged 1
+  ${ElseIf} $0 != 0
+    MessageBox MB_ICONEXCLAMATION "Compatibility Options could not be turned on in ${HOST}'s settings (error $0). Turn them on there: Settings, Compatibility Options." /SD IDOK
+  ${EndIf}
 SectionEnd
 
 ; ViGEmBus, the virtual game controller driver the host uses, run as the host's web UI
@@ -174,6 +179,14 @@ Section /o "Virtual game controller driver (VHF)" SecGamepad
 SectionEnd
 !endif
 
+
+; The running host reads its settings when it starts: restart it so they apply now.
+Section "-Apply"
+  ${If} $SettingChanged == 1
+    DetailPrint "Restarting ${HOST}"
+    !insertmacro Run `${PS} -Command "& { Get-Service -Name 'PhaseDeskHost' -ErrorAction SilentlyContinue | Where-Object { $$_.Status -eq 'Running' } | Restart-Service -Force }"`
+  ${EndIf}
+SectionEnd
 
 ; Driver choices for a silent install (after the sections, which it refers to).
 Function SelectSilentDrivers
