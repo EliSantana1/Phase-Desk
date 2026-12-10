@@ -30,11 +30,15 @@ testing direct GBM allocation does not cover this decision: validation must
 also exercise KWin's GPU manager and the selected output renderer.
 
 The native shim requires the installed public KWin 6.8 headers and Qt Core at
-build time. At runtime it checks the exact KWin library filename used at build
-time before reading `GraphicsBufferOptions`. A different library or unknown
-allocator ABI preserves native allocation until the bridge is rebuilt and
-validated. Updating KWin without rebuilding the bridge can therefore return
-virtual capture to software buffers. The bridge still removes the preload
+build time. At runtime it checks that the KWin library is a patch release of the
+same reviewed minor release (`libkwin.so.6.8.<patch>`) before reading
+`GraphicsBufferOptions`; the allocator and GPU-manager headers it reads are
+identical across KWin 6.8.0-6.8.4, and distributions ship patch releases often.
+Another minor release or an unknown allocator ABI preserves native allocation
+until the bridge is rebuilt and validated. A KWin minor update without a
+rebuilt bridge can therefore return virtual capture to software buffers (KWin
+logs "[vibeshine-kwin-gpu] preserving native KMS allocator for current KWin
+ABI"). The bridge still removes the preload
 environment before compositor children start. Physical GPU allocators and DRM
 permissions are unchanged. A running compositor must
 restart through the normal logout/reboot cycle to load an updated bridge;

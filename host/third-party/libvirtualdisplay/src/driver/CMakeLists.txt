@@ -55,7 +55,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND BUILD_VIBESHINE_KWIN_GPU_BRIDGE AND
 
     # New KWin allocators need a software-allocation scope as well as GBM
     # routing. Build that shim only against installed public KWin headers and
-    # bind it at runtime to the exact corresponding library, never a guessed ABI.
+    # bind it at runtime to the same reviewed KWin minor release (any patch
+    # release of it: the allocator and GPU-manager headers it reads are identical
+    # across KWin 6.8.0-6.8.4), never a guessed ABI.
     find_package(Qt6 COMPONENTS Core QUIET)
     find_path(LIBVIRTUALDISPLAY_KWIN_INCLUDE_DIR core/graphicsbufferallocator.h PATH_SUFFIXES kwin)
     find_library(LIBVIRTUALDISPLAY_KWIN_LIBRARY kwin)
@@ -69,7 +71,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND BUILD_VIBESHINE_KWIN_GPU_BRIDGE AND
             target_link_libraries(vibeshine_kwin_gpu PRIVATE Qt6::Core)
             target_compile_definitions(vibeshine_kwin_gpu PRIVATE
                     VIBESHINE_KWIN_NATIVE_ALLOCATOR=1
-                    VIBESHINE_KWIN_NATIVE_LIBRARY_NAME="${_kwin_library_name}")
+                    VIBESHINE_KWIN_NATIVE_LIBRARY_NAME="${_kwin_library_name}"
+                    VIBESHINE_KWIN_NATIVE_LIBRARY_PREFIX="libkwin.so.6.8.")
         endif()
     endif()
 

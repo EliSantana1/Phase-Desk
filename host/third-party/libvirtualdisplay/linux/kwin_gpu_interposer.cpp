@@ -67,15 +67,30 @@ namespace {
 
   bool native_allocator_runtime_compatible() {
 #ifdef VIBESHINE_KWIN_NATIVE_ALLOCATOR
-    // GraphicsBufferOptions is a C++ ABI. Only read the layout of the exact
-    // KWin library whose public headers were used to build this bridge.
+    // GraphicsBufferOptions is a C++ ABI. Only read its layout in a KWin of the
+    // reviewed minor release whose public headers built this bridge (for example
+    // libkwin.so.6.8.<patch>): distributions update KWin's patch release often,
+    // and the headers this reads do not change within a minor release. Another
+    // minor release keeps KWin's own allocator until the bridge is rebuilt.
     const auto allocate = dlsym(RTLD_NEXT, native_allocate_symbol);
     Dl_info info {};
     std::array<char, 4096> resolved {};
     if (allocate && dladdr(allocate, &info) && info.dli_fname &&
         realpath(info.dli_fname, resolved.data())) {
-      const auto *name = std::strrchr(resolved.data(), '/');
-      return name && std::strcmp(name + 1, VIBESHINE_KWIN_NATIVE_LIBRARY_NAME) == 0;
+      const auto *slash = std::strrchr(resolved.data(), '/');
+      if (!slash) {
+        return false;
+      }
+      const std::string_view name {slash + 1};
+      const std::string_view prefix {VIBESHINE_KWIN_NATIVE_LIBRARY_PREFIX};
+      if (name == VIBESHINE_KWIN_NATIVE_LIBRARY_NAME) {
+        return true;
+      }
+      if (name.size() <= prefix.size() || name.substr(0, prefix.size()) != prefix) {
+        return false;
+      }
+      const auto patch = name.substr(prefix.size());
+      return std::all_of(patch.begin(), patch.end(), [](char c) { return c >= '0' && c <= '9'; });
     }
 #endif
     return false;
