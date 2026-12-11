@@ -59,11 +59,25 @@ RUNTIME_REPO=https://dl.flathub.org/repo/flathub.flatpakrepo
 KEYHOME=${PD_FLATPAK_GPG_HOME:-$HOME/PhaseDesk-build/flatpak-gpg}
 if [ -d "$KEYHOME" ]; then
   KEY=$(gpg --homedir "$KEYHOME" --list-secret-keys --with-colons | awk -F: '/^fpr/ {print $10; exit}')
+  # The app-store data (appstream branches) is written by the builder unsigned; a PC whose
+  # remote verifies signatures refuses it ("GPG verification enabled, but no signatures
+  # found"). Sign each branch's newest commit that our key hasn't signed yet.
+  sign_appstream() {
+    for ref in appstream/x86_64 appstream2/x86_64; do
+      ostree --repo=repo rev-parse "$ref" > /dev/null 2>&1 || continue
+      # "key ID <last 16 hex digits>": already signed by our key (no second signature).
+      if ! ostree --repo=repo show "$ref" 2>/dev/null | grep -q "key ID ${KEY: -16}"; then
+        ostree --repo=repo gpg-sign "$ref" "$KEY" --gpg-homedir="$KEYHOME" || return 1
+      fi
+    done
+  }
   flatpak build-sign repo local.phasedesk.PhaseDesk --gpg-sign="$KEY" --gpg-homedir="$KEYHOME" &&
+    sign_appstream &&
     flatpak build-update-repo repo --title="Phase Desk" --gpg-sign="$KEY" --gpg-homedir="$KEYHOME" \
       --generate-static-deltas --prune --prune-depth=1 > /dev/null &&
     flatpak build-bundle repo phase-desk.flatpak local.phasedesk.PhaseDesk \
       --repo-url="$REPO_URL" --runtime-repo="$RUNTIME_REPO" --gpg-keys=phase-desk.gpg &&
+    sign_appstream &&
     echo "BUNDLE OK (signed; updates from $REPO_URL)"
 else
   flatpak build-bundle repo phase-desk.flatpak local.phasedesk.PhaseDesk --runtime-repo="$RUNTIME_REPO" &&

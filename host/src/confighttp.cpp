@@ -3308,6 +3308,7 @@ namespace confighttp {
       {"observed_backend", managed_active ? "kms" : "unknown"},
       {"managed_event_driven", managed_active},
       {"virtual_display_configured", config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled},
+      {"virtual_display_cpu_copy", platf::linux_capture_status::virtual_display_cpu_copy_recent()},
     };
     const auto display_capabilities = platf::linux_display::backend().capabilities();
     const bool virtual_capable = display_capabilities.independent_outputs;

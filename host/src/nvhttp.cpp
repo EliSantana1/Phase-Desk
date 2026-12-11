@@ -521,6 +521,24 @@ namespace nvhttp {
       }
     }
 
+    // Creation sets the scale right after Windows adds the display, before the display setup
+    // makes it part of the desktop; Windows can still refuse the DPI request then (seen on a new
+    // display's first connection: ERROR_INVALID_PARAMETER). Ask again once setup is done.
+    void rescale_new_virtual_display_after_setup(const rtsp_stream::launch_session_t &launch_session) {
+      if (!launch_session.virtual_display || launch_session.virtual_display_failed ||
+          launch_session.virtual_display_device_id.empty()) {
+        return;
+      }
+      const auto output = display_device::active_display_name_for_device_id(launch_session.virtual_display_device_id);
+      if (!output) {
+        return;
+      }
+      GUID guid {};
+      static_assert(sizeof(guid) == sizeof(launch_session.virtual_display_guid_bytes));
+      std::memcpy(&guid, launch_session.virtual_display_guid_bytes.data(), sizeof(guid));
+      rescale_existing_virtual_display(guid, *output, launch_session, "New virtual display");
+    }
+
     void register_remote_monitor_runtime() {
       // Exact helper/native quiescence is retained through pending/capture teardown.
       platf::windows_borrow::register_exact_target_probe(http::shared_virtual_display_guid_snapshot);
@@ -5992,6 +6010,8 @@ launch_session->exact_target_hold.reset();
           launch_session->display_config_preapplied = applied;
           if (!applied) {
             BOOST_LOG(warning) << "Display helper: display setup did not complete; continuing stream startup with the existing display.";
+          } else {
+            rescale_new_virtual_display_after_setup(*launch_session);
           }
         }
 
@@ -6909,6 +6929,8 @@ launch_session->exact_target_hold.reset();
             display_startup_deadline);
           if (!applied) {
             BOOST_LOG(warning) << "Display helper: display setup did not complete; continuing stream resume with the existing display.";
+          } else {
+            rescale_new_virtual_display_after_setup(*launch_session);
           }
         }
 

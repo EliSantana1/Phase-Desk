@@ -11,6 +11,8 @@ export interface ReadinessMetadata {
     observed_backend?: string;
     managed_event_driven?: boolean;
     virtual_display_configured?: boolean;
+    // Linux: a managed virtual display's frames were copied by the CPU recently (slow path).
+    virtual_display_cpu_copy?: boolean;
   };
   virtual_display?: {
     capable?: boolean;

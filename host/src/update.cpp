@@ -449,31 +449,51 @@ namespace update {
       return false;
     }
 #ifdef _WIN32
-    std::string url, sha;
-    {
-      std::lock_guard<std::mutex> lock(state.notification_mutex);
-      for (const auto &asset : state.latest_release.assets) {
-        if (asset.name == "Phase-Desk-Setup-" + version + ".exe" || asset.name == "Phase-Desk-Setup.exe") {
-          url = asset.download_url;
-          sha = asset.sha256;
+    // Install the newest release at this moment, not the one the last check saw: a release can
+    // come out between that check and this click (the host could otherwise install an older
+    // version and need a second update). The check runs first, on the install thread.
+    std::thread([version]() {
+      auto running = util::fail_guard([]() { install_running = false; });
+      set_status("downloading");
+      {
+        bool expected = false;
+        if (state.check_in_progress.compare_exchange_strong(expected, true)) {
+          perform_check();  // clears check_in_progress itself
+        } else {
+          for (int i = 0; i < 200 && state.check_in_progress.load(); ++i) {
+            std::this_thread::sleep_for(100ms);
+          }
         }
       }
-    }
-    const std::string from = "https://github.com/" SUNSHINE_REPO_OWNER "/" SUNSHINE_REPO_NAME "/releases/download/";
-    if (url.rfind(from, 0) != 0 || sha.size() != 64) {
-      install_running = false;
-      reason = "This release has no Phase Desk Setup for Windows.";
-      return false;
-    }
-    std::thread([version, url, sha]() {
-      auto running = util::fail_guard([]() { install_running = false; });
+      std::string install_version = available_version();
+      if (install_version.empty()) {
+        install_version = version;  // the check failed: the release this host offered
+      }
+      std::string url, sha;
+      {
+        std::lock_guard<std::mutex> lock(state.notification_mutex);
+        for (const auto &asset : state.latest_release.assets) {
+          if (asset.name == "Phase-Desk-Setup-" + install_version + ".exe" || asset.name == "Phase-Desk-Setup.exe") {
+            url = asset.download_url;
+            sha = asset.sha256;
+          }
+        }
+      }
+      const std::string from = "https://github.com/" SUNSHINE_REPO_OWNER "/" SUNSHINE_REPO_NAME "/releases/download/";
+      if (url.rfind(from, 0) != 0 || sha.size() != 64) {
+        set_status("failed: This release has no Phase Desk Setup for Windows.");
+        return;
+      }
+      if (install_version != version) {
+        BOOST_LOG(info) << "Update: "sv << install_version << " is newer than the offered "sv << version << "; installing "sv << install_version;
+      }
+      const auto &version_to_install = install_version;
       const auto folder = download_folder();
       std::error_code ec;
       std::filesystem::remove_all(folder, ec);
       std::filesystem::create_directories(folder, ec);
-      const auto file = folder / ("Phase-Desk-Setup-" + version + ".exe");
-      set_status("downloading");
-      BOOST_LOG(info) << "Update: downloading Phase Desk Setup "sv << version;
+      const auto file = folder / ("Phase-Desk-Setup-" + version_to_install + ".exe");
+      BOOST_LOG(info) << "Update: downloading Phase Desk Setup "sv << version_to_install;
       if (folder.empty() || !download_to(url, file)) {
         set_status("failed: The download failed. Is this computer online?");
         return;
@@ -497,7 +517,7 @@ namespace update {
       }
       CloseHandle(process.hThread);
       CloseHandle(process.hProcess);
-      BOOST_LOG(info) << "Update: Phase Desk Setup "sv << version << " is installing"sv;
+      BOOST_LOG(info) << "Update: Phase Desk Setup "sv << version_to_install << " is installing"sv;
       running.disable();  // "installing" until the installer restarts the host
     }).detach();
     return true;

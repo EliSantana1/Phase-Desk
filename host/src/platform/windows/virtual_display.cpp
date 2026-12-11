@@ -423,10 +423,10 @@ namespace VDISPLAY {
     }
 
     // A display Windows has only just met can refuse the DPI query for a moment (seen as
-    // ERROR_INVALID_PARAMETER on a client's very first connection), so ask a few times.
+    // ERROR_INVALID_PARAMETER on a client's very first connection), so keep asking for ~3 s.
     std::optional<advanced_color_target_t> target;
     sunshine_displayconfig_get_dpi_scale_t get {};
-    for (int attempt = 0; attempt < 8; ++attempt) {
+    for (int attempt = 0; attempt < 20; ++attempt) {
       target = advanced_color_target_for_monitor(monitor_device_path);
       result.target_found = target.has_value();
       if (!target) {

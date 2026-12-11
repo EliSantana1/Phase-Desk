@@ -60,7 +60,18 @@ Rectangle {
                 var u = Object.assign({}, root.hostUpdating)
                 delete u[uuid]
                 root.hostUpdating = u
+                // Right after End Session the host can still count the closing stream for a moment.
+                const tries = root.hostUpdateRetries[uuid] || 0
+                if (tries > 0 && String(message).indexOf("session is open") >= 0) {
+                    const r = Object.assign({}, root.hostUpdateRetries); r[uuid] = tries - 1; root.hostUpdateRetries = r
+                    const p = Object.assign({}, root.pendingHostUpdate); p[uuid] = Date.now(); root.pendingHostUpdate = p
+                    return
+                }
             }
+            const r2 = Object.assign({}, root.hostUpdateRetries); delete r2[uuid]; root.hostUpdateRetries = r2
+            const e = Object.assign({}, root.hostUpdateError)
+            if (ok) delete e[uuid]; else e[uuid] = String(message)
+            root.hostUpdateError = e
             if (root.home && root.home.appShell) root.home.appShell.notice(message, ok ? 5000 : 9000)
         }
     }
@@ -69,12 +80,48 @@ Rectangle {
     // Phase Desk Host on a computer can update itself (its serverinfo offers the version):
     // Update Now asks that host to install it; Ignore This Version hides it here for good.
     property var hostUpdating: ({})     // uuid -> true once the host was asked
+    property var hostUpdateError: ({})  // uuid -> why the host didn't update, shown on its card
+    // A host doesn't update during a stream. With one running, the button is "End Session and
+    // Update": the session ends first, then the update is asked for once the host is free.
+    property var pendingHostUpdate: ({}) // uuid -> when the session was asked to end (ms)
+    property var hostUpdateRetries: ({}) // uuid -> refusals still to ride out right after it ended
+    function hostSessionRunning(h) { return !!h && (openHere(h) || h.busy === true) }
     function updateHost(h) {
         if (!home || !home.computerModel) return
+        var e = Object.assign({}, hostUpdateError); delete e[h.uuid]; hostUpdateError = e
+        if (hostSessionRunning(h)) {
+            var p = Object.assign({}, pendingHostUpdate); p[h.uuid] = Date.now(); pendingHostUpdate = p
+            var r = Object.assign({}, hostUpdateRetries); r[h.uuid] = 5; hostUpdateRetries = r
+            if (!(openHere(h) ? SessionWindows.isEnding(h.uuid) : isEnding(h))) endSession(h)
+            return
+        }
         var u = Object.assign({}, hostUpdating)
         u[h.uuid] = true
         hostUpdating = u
         home.computerModel.requestHostUpdate(h.index)
+    }
+    Timer {
+        interval: 1500; repeat: true
+        running: Object.keys(root.pendingHostUpdate).length > 0
+        onTriggered: {
+            const p = Object.assign({}, root.pendingHostUpdate)
+            let changed = false
+            for (const u in p) {
+                const h = root.hostByUuid[u]
+                if (h && !root.hostSessionRunning(h)) {
+                    // Free: ask for the update (a refusal right after the session ended comes back here).
+                    delete p[u]; changed = true
+                    const v = Object.assign({}, root.hostUpdating); v[u] = true; root.hostUpdating = v
+                    if (root.home && root.home.computerModel) root.home.computerModel.requestHostUpdate(h.index)
+                } else if (Date.now() - p[u] > 60000) {
+                    delete p[u]; changed = true
+                    const e = Object.assign({}, root.hostUpdateError)
+                    e[u] = qsTr("The session on %1 didn't end, so the update didn't start.").arg(h ? h.name : "")
+                    root.hostUpdateError = e
+                }
+            }
+            if (changed) root.pendingHostUpdate = p
+        }
     }
     function ignoreHostUpdate(h) { if (home && home.computerModel) home.computerModel.ignoreHostUpdate(h.index) }
     // Settings that change only on the Settings page: read when this page is shown.
@@ -536,6 +583,8 @@ Rectangle {
         property var h: null
         readonly property string version: h && h.hostUpdate ? h.hostUpdate : ""
         readonly property bool asked: !!(h && root.hostUpdating[h.uuid])
+        readonly property bool ending: !!(h && root.pendingHostUpdate[h.uuid] !== undefined)
+        readonly property string error: h && root.hostUpdateError[h.uuid] ? root.hostUpdateError[h.uuid] : ""
         visible: version !== ""
         height: visible ? huFlow.implicitHeight + 12 : 0
         radius: 4; color: c.accentSoft; border.color: c.accentLine; border.width: 1
@@ -544,13 +593,18 @@ Rectangle {
             x: 8; y: 6; width: parent.width - 16
             spacing: 8
             Text {
-                text: hu.asked ? qsTr("Updating Phase Desk Host to %1…").arg(hu.version) : qsTr("Phase Desk Host %1 is available").arg(hu.version)
+                text: hu.asked ? qsTr("Updating Phase Desk Host to %1…").arg(hu.version)
+                    : hu.ending ? qsTr("Ending the session, then updating Phase Desk Host to %1…").arg(hu.version)
+                    : hu.error !== "" ? qsTr("Phase Desk Host %1 is available. %2").arg(hu.version).arg(hu.error)
+                    : qsTr("Phase Desk Host %1 is available").arg(hu.version)
                 width: Math.min(implicitWidth + 4, huFlow.width); height: Math.max(28, contentHeight)
                 verticalAlignment: Text.AlignVCenter; wrapMode: Text.Wrap
                 font.family: c.sans; font.pixelSize: 13; color: c.text
             }
-            PButton { visible: !hu.asked; height: 28; implicitHeight: 28; kind: "primary"; text: qsTr("Update Now"); onClicked: root.updateHost(hu.h) }
-            PButton { visible: !hu.asked; height: 28; implicitHeight: 28; text: qsTr("Ignore This Version"); onClicked: root.ignoreHostUpdate(hu.h) }
+            PButton { visible: !hu.asked && !hu.ending; height: 28; implicitHeight: 28; kind: "primary"
+                      text: root.hostSessionRunning(hu.h) ? qsTr("End Session and Update") : qsTr("Update Now")
+                      onClicked: root.updateHost(hu.h) }
+            PButton { visible: !hu.asked && !hu.ending; height: 28; implicitHeight: 28; text: qsTr("Ignore This Version"); onClicked: root.ignoreHostUpdate(hu.h) }
         }
     }
 

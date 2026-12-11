@@ -11,6 +11,7 @@
 #include <utility>
 
 // local includes
+#include "capture_status.h"
 #include "graphics.h"
 #include "src/file_handler.h"
 #include "src/logging.h"
@@ -877,9 +878,19 @@ namespace egl {
       return std::nullopt;
     }
 
-    static std::atomic_bool warned {false};
-    if (!warned.exchange(true, std::memory_order_relaxed)) {
+    if (xrgb.direct_import_required) {
+      platf::linux_capture_status::note_virtual_display_cpu_copy();
+    }
+    static std::atomic<std::int64_t> last_warned_s {0};
+    const auto now_s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (auto last = last_warned_s.load(std::memory_order_relaxed);
+        (last == 0 || now_s - last >= 600) && last_warned_s.compare_exchange_strong(last, now_s, std::memory_order_relaxed)) {
       BOOST_LOG(warning) << "Using CPU DMA-BUF upload fallback for cross-device KMS capture.";
+      if (xrgb.direct_import_required) {
+        BOOST_LOG(warning) << "Virtual display is on the slow path: its frames are in system memory and copied to the GPU every frame. "
+                              "With an NVIDIA GPU on KDE this means KDE's compositor isn't using Phase Desk's GPU bridge "
+                              "(usually after a KDE update): sign out of KDE and back in; if it stays, update Phase Desk Host.";
+      }
     }
     return rgb;
   }

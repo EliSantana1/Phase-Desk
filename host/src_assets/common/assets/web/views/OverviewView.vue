@@ -200,6 +200,15 @@ const warnings = computed<OverviewWarning[]>(() => {
       action: t('ui.overview.actions.openLogs'),
     });
   }
+  if (system.metadata?.capture_status?.virtual_display_cpu_copy) {
+    result.push({
+      key: 'virtual-display-slow',
+      title: t('ui.overview.warnings.virtualDisplaySlow.title'),
+      detail: t('ui.overview.warnings.virtualDisplaySlow.detail'),
+      to: '/logs',
+      action: t('ui.overview.actions.openLogs'),
+    });
+  }
   const hottest = Math.max(hostStats.value?.cpu_percent ?? 0, hostStats.value?.gpu_percent ?? 0);
   if (hottest >= 95) {
     result.push({

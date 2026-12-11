@@ -10,7 +10,7 @@
 pkgbase='phase-desk-host'
 pkgname=('phase-desk-host' 'phase-desk-host-compat')
 _srcname='host'  # copied from ../../host by prepare()
-pkgver=0.1.4
+pkgver=0.1.5
 pkgrel=1
 epoch=2  # above the earlier 1:2.17.3.pdh1 builds
 pkgdesc="Phase Desk Host"
