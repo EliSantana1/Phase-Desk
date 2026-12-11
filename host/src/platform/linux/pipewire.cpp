@@ -1032,6 +1032,19 @@ namespace pipewire {
       return std::make_unique<platf::avcodec_encode_device_t>();
     }
 
+    // Phase Desk Host: native NVENC for screen casts too (KWin's session cast is the usual
+    // picture in a KDE session). Same CUDA/GL path as KMS capture: the cast's NVIDIA DMA-BUFs
+    // are imported into GL, converted, and copied into NVENC's input. Without this the stream
+    // tried native NVENC three times and then fell back to FFmpeg NVENC.
+    std::unique_ptr<platf::nvenc_encode_device_t> make_nvenc_encode_device(platf::pix_fmt_e pix_fmt) override {
+#ifdef SUNSHINE_BUILD_CUDA
+      if (mem_type == platf::mem_type_e::cuda && display_is_nvidia && n_dmabuf_infos > 0) {
+        return cuda::make_nvenc_gl_encode_device(width, height, 0, 0, pix_fmt);
+      }
+#endif
+      return nullptr;
+    }
+
     int dummy_img(platf::img_t *img) override {
       if (!img) {
         return -1;
