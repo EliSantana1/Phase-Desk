@@ -71,12 +71,28 @@ if [ -d "$KEYHOME" ]; then
       fi
     done
   }
+  # A static delta carries its commit's signatures as they were when the delta was made, and
+  # Flatpak pulls the app-store data through the delta. Remake the app-store deltas after
+  # signing so they carry the signatures (otherwise PCs still see "no signatures found").
+  refresh_appstream_deltas() {
+    for ref in appstream/x86_64 appstream2/x86_64; do
+      local c
+      c=$(ostree --repo=repo rev-parse "$ref" 2>/dev/null) || continue
+      for d in $(ostree --repo=repo static-delta list 2>/dev/null | grep -E "(^|-)${c}\$"); do
+        ostree --repo=repo static-delta delete "$d" || return 1
+      done
+    done
+    flatpak build-update-repo repo --title="Phase Desk" --gpg-sign="$KEY" --gpg-homedir="$KEYHOME" \
+      --generate-static-deltas > /dev/null
+  }
   flatpak build-sign repo local.phasedesk.PhaseDesk --gpg-sign="$KEY" --gpg-homedir="$KEYHOME" &&
     sign_appstream &&
     flatpak build-update-repo repo --title="Phase Desk" --gpg-sign="$KEY" --gpg-homedir="$KEYHOME" \
       --generate-static-deltas --prune --prune-depth=1 > /dev/null &&
     flatpak build-bundle repo phase-desk.flatpak local.phasedesk.PhaseDesk \
       --repo-url="$REPO_URL" --runtime-repo="$RUNTIME_REPO" --gpg-keys=phase-desk.gpg &&
+    sign_appstream &&
+    refresh_appstream_deltas &&
     sign_appstream &&
     echo "BUNDLE OK (signed; updates from $REPO_URL)"
 else
