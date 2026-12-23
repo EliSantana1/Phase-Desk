@@ -59,6 +59,8 @@ class ComputerModel : public QAbstractListModel
         AsleepRole,         // put to sleep by this client, not polled until Wake (6.2.0)
         PyroWaveTestRole,   // 0 no PyroWave · 1 PyroWave, host too old for the test · 2 testable (7.0.0)
         VirtualDisplayRole, // the host can create a virtual display for a session
+        VirtualDisplayReasonRole, // why it can't ("linux-driver-not-built", …; "" unknown)
+        VirtualDisplayDetailRole, // what goes with the reason (the host's kernel release)
         HostUpdateRole      // Phase Desk Host there can update itself to this version ("" none or ignored)
     };
 

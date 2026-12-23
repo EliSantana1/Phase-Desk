@@ -18,6 +18,10 @@ export interface ReadinessMetadata {
     capable?: boolean;
     ready?: boolean;
     reason?: string;
+    // Linux: why the virtual display driver isn't running ("linux-driver-not-built",
+    // "linux-driver-not-loaded"), and the running kernel's release.
+    driver_reason?: string;
+    kernel?: string;
     hdr?: string;
     modes?: string[];
     layouts?: string[];

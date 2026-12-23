@@ -4,6 +4,7 @@
  */
 
 #include "private_display.h"
+#include "virtual_display_driver_status.h"
 #include "session_backend.h"
 #include "private_display_capacity.h"
 #include "display_restore_capture.h"
@@ -1220,6 +1221,13 @@ namespace platf::linux_private_display {
     const auto private_names = private_output_set();
     if (private_names.empty()) {
       BOOST_LOG(info) << "Linux private display: no managed or explicitly reserved outputs are provisioned.";
+      if (const auto driver = linux_virtual_display_driver::status(); driver.reason == "linux-driver-not-built") {
+        BOOST_LOG(warning) << "Virtual Display is unavailable: Phase Desk Host's display driver has no build for this kernel ("
+                           << driver.kernel << "). A system update brought a kernel this version doesn't support yet; update Phase Desk Host.";
+      } else if (driver.reason == "linux-driver-not-loaded") {
+        BOOST_LOG(warning) << "Virtual Display is unavailable: Phase Desk Host's display driver is installed for this kernel ("
+                           << driver.kernel << ") but isn't loaded. Restart this computer; if it stays, reinstall Phase Desk Host.";
+      }
       return false;
     }
 

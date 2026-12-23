@@ -86,6 +86,7 @@
 #elif defined(__linux__)
   #include "platform/linux/capture_status.h"
   #include "platform/linux/private_display.h"
+  #include "platform/linux/virtual_display_driver_status.h"
   #include "src/platform/linux/display_backend.h"
 #endif
 
@@ -3313,9 +3314,12 @@ namespace confighttp {
     const auto display_capabilities = platf::linux_display::backend().capabilities();
     const bool virtual_capable = display_capabilities.independent_outputs;
     const bool virtual_ready = display_capabilities.independent_outputs_ready;
+    const auto virtual_driver = virtual_capable ? platf::linux_virtual_display_driver::status_t {} : platf::linux_virtual_display_driver::status();
     output_tree["virtual_display"] = {
       {"capable", virtual_capable},
       {"ready", virtual_ready},
+      {"driver_reason", virtual_driver.reason},
+      {"kernel", virtual_driver.kernel},
       {"reason", virtual_ready ? "" : virtual_capable ? "session_or_output_unavailable" : "driver_or_outputs_unavailable"},
       {"backend", display_capabilities.backend_name},
       {"modes", {"per_client", "shared"}},

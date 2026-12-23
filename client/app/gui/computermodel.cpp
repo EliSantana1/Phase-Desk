@@ -169,6 +169,10 @@ QVariant ComputerModel::data(const QModelIndex& index, int role) const
         return !(computer->serverCodecModeSupport & SCM_PYROWAVE) ? 0 : computer->pyrowaveTestable ? 2 : 1;
     case VirtualDisplayRole:
         return computer->virtualDisplayCapable;
+    case VirtualDisplayReasonRole:
+        return computer->virtualDisplayCapable ? QString() : computer->virtualDisplayUnavailable;
+    case VirtualDisplayDetailRole:
+        return computer->virtualDisplayCapable ? QString() : computer->virtualDisplayUnavailableDetail;
     case HostUpdateRole: {
         // Only for a paired host it answers for: the update is asked of it over the pairing.
         if (computer->pairState != NvComputer::PS_PAIRED || computer->state != NvComputer::CS_ONLINE) return QString();
@@ -265,6 +269,8 @@ QHash<int, QByteArray> ComputerModel::roleNames() const
     names[AsleepRole] = "asleep";
     names[PyroWaveTestRole] = "pyroWaveTest";
     names[VirtualDisplayRole] = "virtualDisplay";
+    names[VirtualDisplayReasonRole] = "virtualDisplayReason";
+    names[VirtualDisplayDetailRole] = "virtualDisplayDetail";
     names[HostUpdateRole] = "hostUpdate";
 
     return names;
@@ -537,6 +543,7 @@ QVariantList ComputerModel::records() const
         { StatusUnknownRole, "statusUnknown" }, { WakeableRole, "wakeable" },
         { ServerSupportedRole, "serverSupported" }, { AddressRole, "address" }, { PyroWaveTestRole, "pyroWaveTest" },
         { VirtualDisplayRole, "virtualDisplay" }, { HostUpdateRole, "hostUpdate" },
+        { VirtualDisplayReasonRole, "virtualDisplayReason" }, { VirtualDisplayDetailRole, "virtualDisplayDetail" },
     };
     QVariantList out;
     out.reserve(m_Computers.count());

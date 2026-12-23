@@ -314,7 +314,7 @@ Rectangle {
         if (h.online && h.paired)
             return root.vdFor(h) ? qsTr("Virtual Display matches this screen: %1 × %2")
                                           .arg(root.nativeSize.width)
-                                          .arg(root.nativeSize.height) : ""
+                                          .arg(root.nativeSize.height) : root.vdMissingText(h)
         if (!h.online)
             return h.wakeable ? qsTr("Can be woken. Wake is sent on the local network")
                               : qsTr("Can't be woken remotely. No Wake on LAN details saved")
@@ -367,6 +367,18 @@ Rectangle {
     function openVirtual(h) { if (home) home.launchNamed(h, "Desktop", 1, 0) }
     // Virtual Display is offered only where the setting is on and the host can create one.
     function vdFor(h) { return root.vdOn && h.virtualDisplay === true }
+    // Why a host that normally has Virtual Display doesn't offer it now (the host says so).
+    function vdMissingText(h) {
+        if (!root.vdOn) return ""
+        var kernel = h.virtualDisplayDetail ? String(h.virtualDisplayDetail) : ""
+        if (h.virtualDisplayReason === "linux-driver-not-built")
+            return kernel !== ""
+                ? qsTr("No Virtual Display: Phase Desk Host on %1 has no display driver for its Linux kernel (%2) yet. Update Phase Desk Host there").arg(h.name).arg(kernel)
+                : qsTr("No Virtual Display: Phase Desk Host on %1 has no display driver for its Linux kernel yet. Update Phase Desk Host there").arg(h.name)
+        if (h.virtualDisplayReason === "linux-driver-not-loaded")
+            return qsTr("No Virtual Display: the display driver on %1 isn't running. Restart %1").arg(h.name)
+        return ""
+    }
 
     // The ▾ on Open Desktop: Remote Monitor, as fits what is open. None during a Virtual Display
     // session (it would only show a copy of that display), or on a host without virtual displays.

@@ -1297,6 +1297,11 @@
           "detail": "{app} has no connected stream.",
           "title": "Application is still running"
         },
+        "virtualDisplayDriver": {
+          "title": "Virtual Display is unavailable",
+          "notBuilt": "Phase Desk Host's display driver has no build for this computer's Linux kernel ({kernel}). A system update brought a kernel this version of Phase Desk Host doesn't support yet. Update Phase Desk Host. Desktop sessions still work.",
+          "notLoaded": "Phase Desk Host's display driver is installed for this computer's Linux kernel ({kernel}) but isn't running. Restart this computer. If it stays, reinstall Phase Desk Host. Desktop sessions still work."
+        },
         "virtualDisplaySlow": {
           "title": "Virtual Display is running on its slow path",
           "detail": "Its frames are copied to the graphics card one by one, which adds delay. With an NVIDIA graphics card on KDE, sign out of KDE on this computer and back in (this happens after a KDE update). If it stays, update Phase Desk Host."

@@ -138,6 +138,9 @@ public:
     // Host's VirtualDisplayUnavailableReason ("windows-arm64").
     bool virtualDisplayKnown = false;
     QString virtualDisplayUnavailable;
+    // What goes with the reason (VirtualDisplayUnavailableDetail): for the "linux-driver-…"
+    // reasons, the host's kernel release.
+    QString virtualDisplayUnavailableDetail;
     QString gpuModel;
     bool isSupportedServerVersion;
     // Transient: when true, uniqueAddresses() returns tailscaleAddress first so the

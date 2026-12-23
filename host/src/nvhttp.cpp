@@ -100,6 +100,7 @@
   #include "src/platform/linux/display_backend.h"
   #include "platform/linux/display_power.h"
   #include "platform/linux/private_display_resume_policy.h"
+  #include "platform/linux/virtual_display_driver_status.h"
 #endif
 #ifdef __APPLE__
   #include "platform/macos/virtual_display.h"
@@ -4536,6 +4537,15 @@ namespace nvhttp {
       tree.put("root.VirtualDisplayCapable", display_capabilities.independent_outputs);
       tree.put("root.VirtualDisplayDriverReady", display_capabilities.independent_outputs_ready);
       tree.put("root.VirtualDisplayHDRCapable", display_capabilities.independent_outputs_hdr);
+      if (!display_capabilities.independent_outputs) {
+        // Phase Desk Host: say why (the driver has no build for this kernel, or didn't load),
+        // so clients can tell people instead of only hiding Virtual Display.
+        const auto driver = platf::linux_virtual_display_driver::status();
+        if (!driver.reason.empty()) {
+          tree.put("root.VirtualDisplayUnavailableReason", driver.reason);
+          tree.put("root.VirtualDisplayUnavailableDetail", driver.kernel);
+        }
+      }
 #else
       tree.put("root.VirtualDisplayCapable", false);
       tree.put("root.VirtualDisplayDriverReady", false);

@@ -200,6 +200,22 @@ const warnings = computed<OverviewWarning[]>(() => {
       action: t('ui.overview.actions.openLogs'),
     });
   }
+  const vdDriver = system.metadata?.virtual_display?.driver_reason;
+  if (vdDriver === 'linux-driver-not-built' || vdDriver === 'linux-driver-not-loaded') {
+    const notBuilt = vdDriver === 'linux-driver-not-built';
+    result.push({
+      key: 'virtual-display-driver',
+      title: t('ui.overview.warnings.virtualDisplayDriver.title'),
+      detail: t(
+        notBuilt
+          ? 'ui.overview.warnings.virtualDisplayDriver.notBuilt'
+          : 'ui.overview.warnings.virtualDisplayDriver.notLoaded',
+        { kernel: system.metadata?.virtual_display?.kernel ?? '' },
+      ),
+      to: '/logs',
+      action: t('ui.overview.actions.openLogs'),
+    });
+  }
   if (system.metadata?.capture_status?.virtual_display_cpu_copy) {
     result.push({
       key: 'virtual-display-slow',

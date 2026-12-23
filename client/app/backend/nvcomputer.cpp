@@ -45,6 +45,7 @@
 #define SER_PD_SEEN "pdseenaddresses"
 #define SER_PD_VDCAPABLE "pdvirtualdisplay"
 #define SER_PD_VDREASON "pdvirtualdisplayunavailable"
+#define SER_PD_VDDETAIL "pdvirtualdisplayunavailabledetail"
 
 NvComputer::NvComputer(QSettings& settings)
 {
@@ -59,6 +60,7 @@ NvComputer::NvComputer(QSettings& settings)
     this->virtualDisplayKnown = settings.contains(SER_PD_VDCAPABLE);
     this->virtualDisplayCapable = settings.value(SER_PD_VDCAPABLE, false).toBool();
     this->virtualDisplayUnavailable = settings.value(SER_PD_VDREASON).toString();
+    this->virtualDisplayUnavailableDetail = settings.value(SER_PD_VDDETAIL).toString();
     this->localAddress = NvAddress(settings.value(SER_LOCALADDR).toString(),
                                    settings.value(SER_LOCALPORT, QVariant(DEFAULT_HTTP_PORT)).toUInt());
     this->remoteAddress = NvAddress(settings.value(SER_REMOTEADDR).toString(),
@@ -163,6 +165,7 @@ void NvComputer::serialize(QSettings& settings, bool serializeApps) const
     if (virtualDisplayKnown) {
         settings.setValue(SER_PD_VDCAPABLE, virtualDisplayCapable);
         settings.setValue(SER_PD_VDREASON, virtualDisplayUnavailable);
+        settings.setValue(SER_PD_VDDETAIL, virtualDisplayUnavailableDetail);
     }
     if (!wakeMacAddress.isEmpty()) {
         settings.setValue(SER_WAKEMAC, wakeMacAddress);
@@ -318,6 +321,10 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
         this->virtualDisplayCapable = capable == QLatin1String("1") || capable.compare(QLatin1String("true"), Qt::CaseInsensitive) == 0;
         this->virtualDisplayKnown = !capable.isEmpty();
         this->virtualDisplayUnavailable = NvHTTP::getXmlString(serverInfo, "VirtualDisplayUnavailableReason");
+        // Shown to people: keep it to what a kernel release looks like.
+        static const QRegularExpression release(QStringLiteral("^[A-Za-z0-9._+-]{1,64}$"));
+        const QString detail = NvHTTP::getXmlString(serverInfo, "VirtualDisplayUnavailableDetail");
+        this->virtualDisplayUnavailableDetail = release.match(detail).hasMatch() ? detail : QString();
     }
     this->pyrowaveTestable = NvHTTP::getXmlString(serverInfo, "PyroWaveUdpProbeVersion") == "1" &&
                              NvHTTP::getXmlString(serverInfo, "PyroWaveUdpProbeBurstVersion") == "1";
@@ -879,6 +886,7 @@ bool NvComputer::update(const NvComputer& that)
     ASSIGN_IF_CHANGED(virtualDisplayCapable);
     ASSIGN_IF_CHANGED(virtualDisplayKnown);
     ASSIGN_IF_CHANGED(virtualDisplayUnavailable);
+    ASSIGN_IF_CHANGED(virtualDisplayUnavailableDetail);
     ASSIGN_IF_CHANGED(currentGameId);
     // Phase Desk: an update found by some other route (an mDNS answer, a host-reported
     // address) never moves a computer off the network it is on when that network is the

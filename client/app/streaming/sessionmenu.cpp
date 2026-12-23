@@ -1389,7 +1389,11 @@ OverlayMenu SessionMenu::buildModel() const
         rm.items << item(I_INFO, OverlayMenuItem::Info,
                          computer->virtualDisplayUnavailable == QLatin1String("windows-arm64")
                              ? QObject::tr("Not available on an ARM64 host: Windows on ARM64 can't add a virtual display.")
-                             : QObject::tr("Not available: this host can't add a virtual display."));
+                             : computer->virtualDisplayUnavailable == QLatin1String("linux-driver-not-built")
+                                   ? QObject::tr("Not available: Phase Desk Host there has no display driver for its Linux kernel yet. Update Phase Desk Host on that computer.")
+                                   : computer->virtualDisplayUnavailable == QLatin1String("linux-driver-not-loaded")
+                                         ? QObject::tr("Not available: the display driver on that computer isn't running. Restart it.")
+                                         : QObject::tr("Not available: this host can't add a virtual display."));
         m.columns[1] << rm;
     }
     else if (link) {
