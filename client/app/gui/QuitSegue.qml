@@ -16,6 +16,9 @@ Item {
 
     // Called once the session has actually ended.
     property var onQuitSucceededFn: null
+    // The session being ended, when this screen replaces its stream screen: kept referenced
+    // here until this screen goes, because the session is still finishing.
+    property var finishingSession: null
     property Session nextSession
     property string nextAppName : ""
     property url nextBoxArt : ""
@@ -72,26 +75,32 @@ Item {
 
     function quitAppCompleted(error)
     {
+        // Display a failed dialog if we got an error, and wait for it to close before popping
         if (error !== undefined) {
+            nextSession = null
+            stageSpinner.visible = false
             errorDialog.text = error
             errorDialog.open()
             console.error(error)
+            return
         }
 
         if (error === undefined && nextSession === null && onQuitSucceededFn) {
             onQuitSucceededFn()
         }
 
-        if (error === undefined && nextSession !== null) {
+        // If we're supposed to launch another game after this, do so now
+        if (nextSession !== null) {
+            var sessionToStart = nextSession
+            nextSession = null
             var component = Qt.createComponent("StreamSegue.qml")
-            var segue = component.createObject(stackView, {
+            stackView.replace(component, {
                 "appName":          nextAppName,
                 "boxArt":           nextBoxArt,
-                "session":          nextSession,
+                "session":          sessionToStart,
                 "hostName":         hostName,
                 "onSessionEndedFn": nextSessionEndedFn
             })
-            stackView.replace(segue)
         }
         else {
             stackView.pop()
@@ -117,5 +126,8 @@ Item {
 
     ErrorMessageDialog {
         id: errorDialog
+        onClosed: {
+            stackView.pop()
+        }
     }
 }

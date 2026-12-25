@@ -1,10 +1,11 @@
 #pragma once
 
 #include "computermanager.h"
-#include <QDir>
-#include <QImage>
+#include <QPair>
+#include <QSet>
+#include <QString>
 #include <QThreadPool>
-#include <QRunnable>
+#include <QUrl>
 #include <QMutex>
 #include <QSet>
 #include <QString>
@@ -23,7 +24,7 @@ public:
     static void forgetCheckedCovers();
 
     QUrl
-    loadBoxArt(NvComputer* computer, NvApp& app);
+    loadBoxArt(QSharedPointer<NvComputer> computer, NvApp& app);
 
     /**
      * The cover already on disk for this app, or an empty QUrl when there is none.
@@ -43,21 +44,21 @@ public:
 
     static
     void
-    deleteBoxArt(NvComputer* computer);
+    deleteBoxArt(QSharedPointer<NvComputer> computer);
 
 signals:
     void
-    boxArtLoadComplete(NvComputer* computer, NvApp app, QUrl image);
+    boxArtLoadComplete(QSharedPointer<NvComputer> computer, NvApp app, QUrl image);
 
 public slots:
 
 private slots:
     void
-    handleBoxArtLoadComplete(NvComputer* computer, NvApp app, QUrl image);
+    handleBoxArtLoadComplete(QSharedPointer<NvComputer> computer, NvApp app, QUrl image);
 
 private:
     QUrl
-    loadBoxArtFromNetwork(NvComputer* computer, int appId);
+    loadBoxArtFromNetwork(QSharedPointer<NvComputer> computer, int appId);
 
     // Static so cachedBoxArt() can reach it without an instance. It derives the whole
     // path from Path::getBoxArtCacheDir(), exactly as it always did — the member QDir it
@@ -66,13 +67,13 @@ private:
     // drift apart.
     static
     QString
-    getFilePathForBoxArt(NvComputer* computer, int appId);
+    getFilePathForBoxArt(QSharedPointer<NvComputer> computer, int appId);
 
     bool
     needsRefresh(const QString& path);
 
     void
-    startFetch(NvComputer* computer, NvApp& app);
+    startFetch(QSharedPointer<NvComputer> computer, NvApp& app);
 
     // A cover shorter than this is treated as a thumbnail rather than the real artwork.
     // The host's own sources bottom out at 600 (Steam's library capsule is 600x900), so
@@ -81,7 +82,7 @@ private:
     // nothing here ever expired, so those covers would have been shown for ever.
     static constexpr int MinCoverHeight = 600;
 
-    QDir m_BoxArtDir;
+    QString m_BoxArtDir;
     QThreadPool m_ThreadPool;
 
     // Covers this run has already looked at. Without it a game whose cover really is
@@ -92,9 +93,5 @@ private:
     static QSet<QString> s_Checked;
     static QMutex s_CheckLock;
 
-    // Covers this manager is downloading right now. The list and the running-game lookup
-    // ask for the same app within the same frame, and two downloads of one cover used to
-    // write the same file while the view was reading it. GUI thread only: loadBoxArt() runs
-    // from the model and the completion slot is queued back to it.
-    QSet<QString> m_InFlight;
+    QSet<QPair<QString, int>> m_PendingFetches;
 };

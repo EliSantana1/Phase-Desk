@@ -12,6 +12,11 @@ struct ShaderInput
     float2 tex : TEXCOORD0;
 };
 
+// NB: this is the buffer layout from before Moonlight added lumaTexMax (which sits between
+// chromaOffset and chromaTexMax in the other video shaders). The compiled .fxc beside this file
+// was built from exactly this text, so the layout stays; d3d11va.cpp writes chromaTexMax into
+// that slot when this shader is in use. Changing it means rebuilding the .fxc with fxc.exe
+// (build_hlsl.bat, Windows SDK).
 cbuffer CSC_CONST_BUF : register(b0)
 {
     min16float3x3 cscMatrix;

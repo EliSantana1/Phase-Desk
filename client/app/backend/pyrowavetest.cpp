@@ -877,8 +877,8 @@ void PyroWaveTest::start(ComputerManager* manager, const QString& hostUuid, int 
         fail(tr("Finish the stream first."));
         return;
     }
-    NvComputer* host = nullptr;
-    for (NvComputer* computer : (manager ? manager->getComputers() : QVector<NvComputer*>())) {
+    QSharedPointer<NvComputer> host;
+    for (const QSharedPointer<NvComputer>& computer : (manager ? manager->getComputers() : QVector<QSharedPointer<NvComputer>>())) {
         QReadLocker lock(&computer->lock);
         if (computer->uuid == hostUuid) {
             host = computer;
@@ -900,7 +900,7 @@ void PyroWaveTest::start(ComputerManager* manager, const QString& hostUuid, int 
             fail(tr("%1 is not online and paired.").arg(host->name));
             return;
         }
-        if (!(host->serverCodecModeSupport & SCM_PYROWAVE)) {
+        if (!(LiNormalizeServerCodecModes(host->serverCodecModeSupport) & SCM_PYROWAVE)) {
             fail(tr("%1 doesn't offer PyroWave.").arg(host->name));
             return;
         }

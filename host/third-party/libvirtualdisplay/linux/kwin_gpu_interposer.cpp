@@ -34,8 +34,6 @@ namespace {
 
   constexpr std::string_view kRenderPciEnvironment = "VIBESHINE_KWIN_RENDER_PCI";
   constexpr std::string_view kPreloadActiveEnvironment = "VIBESHINE_KWIN_GPU_PRELOAD_ACTIVE";
-  // A named GPU of another vendor is associated only when this is "1".
-  constexpr std::string_view kAnyVendorEnvironment = "VIBESHINE_KWIN_RENDER_ANY_VENDOR";
 
   std::atomic<gbm_create_device_fn> real_gbm_create_device {nullptr};
   std::atomic<gbm_device_destroy_fn> real_gbm_device_destroy {nullptr};
@@ -67,30 +65,15 @@ namespace {
 
   bool native_allocator_runtime_compatible() {
 #ifdef VIBESHINE_KWIN_NATIVE_ALLOCATOR
-    // GraphicsBufferOptions is a C++ ABI. Only read its layout in a KWin of the
-    // reviewed minor release whose public headers built this bridge (for example
-    // libkwin.so.6.8.<patch>): distributions update KWin's patch release often,
-    // and the headers this reads do not change within a minor release. Another
-    // minor release keeps KWin's own allocator until the bridge is rebuilt.
+    // GraphicsBufferOptions is a C++ ABI. Only read the layout of the exact
+    // KWin library whose public headers were used to build this bridge.
     const auto allocate = dlsym(RTLD_NEXT, native_allocate_symbol);
     Dl_info info {};
     std::array<char, 4096> resolved {};
     if (allocate && dladdr(allocate, &info) && info.dli_fname &&
         realpath(info.dli_fname, resolved.data())) {
-      const auto *slash = std::strrchr(resolved.data(), '/');
-      if (!slash) {
-        return false;
-      }
-      const std::string_view name {slash + 1};
-      const std::string_view prefix {VIBESHINE_KWIN_NATIVE_LIBRARY_PREFIX};
-      if (name == VIBESHINE_KWIN_NATIVE_LIBRARY_NAME) {
-        return true;
-      }
-      if (name.size() <= prefix.size() || name.substr(0, prefix.size()) != prefix) {
-        return false;
-      }
-      const auto patch = name.substr(prefix.size());
-      return std::all_of(patch.begin(), patch.end(), [](char c) { return c >= '0' && c <= '9'; });
+      const auto *name = std::strrchr(resolved.data(), '/');
+      return name && std::strcmp(name + 1, VIBESHINE_KWIN_NATIVE_LIBRARY_NAME) == 0;
     }
 #endif
     return false;
@@ -114,19 +97,11 @@ namespace {
       std::strcmp(device->businfo.faux->name, "vibeshine") == 0;
   }
 
-  bool is_pci_render_device(const drmDevicePtr device) {
+  bool is_nvidia_render_device(const drmDevicePtr device) {
     return device && device->bustype == DRM_BUS_PCI && device->businfo.pci &&
-      device->deviceinfo.pci &&
+      device->deviceinfo.pci && device->deviceinfo.pci->vendor_id == 0x10de &&
       (device->available_nodes & (1 << DRM_NODE_RENDER)) != 0 &&
       device->nodes && device->nodes[DRM_NODE_RENDER];
-  }
-
-  bool is_nvidia_render_device(const drmDevicePtr device) {
-    return is_pci_render_device(device) && device->deviceinfo.pci->vendor_id == 0x10de;
-  }
-
-  bool is_intel_render_device(const drmDevicePtr device) {
-    return is_pci_render_device(device) && device->deviceinfo.pci->vendor_id == 0x8086;
   }
 
   std::optional<drmPciBusInfo> parse_pci_device(const char *value) {
@@ -157,27 +132,6 @@ namespace {
       std::tie(right.domain, right.bus, right.dev, right.func);
   }
 
-  bool render_device_explicitly_named() {
-    const auto *value = std::getenv(kRenderPciEnvironment.data());
-    return value && *value && parse_pci_device(value).has_value();
-  }
-
-  /**
-   * @brief Whether a GPU may render the virtual outputs.
-   *
-   * Association is validated for NVIDIA and Intel. A GPU of another vendor
-   * qualifies only when VIBESHINE_KWIN_RENDER_PCI names a device and
-   * VIBESHINE_KWIN_RENDER_ANY_VENDOR is "1". Which of the allowed devices is
-   * taken without a name is decided in select_render_device().
-   */
-  bool is_selectable_render_device(const drmDevicePtr device) {
-    const auto *any_vendor = std::getenv(kAnyVendorEnvironment.data());
-    if (any_vendor && std::strcmp(any_vendor, "1") == 0 && render_device_explicitly_named()) {
-      return is_pci_render_device(device);
-    }
-    return is_nvidia_render_device(device) || is_intel_render_device(device);
-  }
-
   drmDevicePtr select_render_device(drmDevicePtr devices[], const int count) {
     const auto *configured_value = std::getenv(kRenderPciEnvironment.data());
     const auto configured = configured_value && *configured_value ?
@@ -191,20 +145,11 @@ namespace {
       return nullptr;
     }
     drmDevicePtr selected = nullptr;
-    drmDevicePtr only_gpu = nullptr;
     int matches = 0;
-    int gpus = 0;
     for (int index = 0; index < count; ++index) {
       auto *const candidate = devices[index];
-      if (is_pci_render_device(candidate)) {
-        only_gpu = candidate;
-        ++gpus;
-      }
-      // A name picks among every device association is allowed for. Without
-      // one the choice is made among NVIDIA devices.
-      if (configured ?
-            !is_selectable_render_device(candidate) || !pci_matches(*candidate->businfo.pci, *configured) :
-            !is_nvidia_render_device(candidate)) {
+      if (!is_nvidia_render_device(candidate) ||
+          (configured && !pci_matches(*candidate->businfo.pci, *configured))) {
         continue;
       }
       if (!selected || pci_precedes(*candidate->businfo.pci, *selected->businfo.pci)) {
@@ -214,12 +159,6 @@ namespace {
     }
     if (matches == 1) {
       return selected;
-    }
-    if (!configured && matches == 0 && gpus == 1 && is_intel_render_device(only_gpu)) {
-      // An Intel GPU that is the machine's only GPU is the one KWin composites
-      // with, so the virtual outputs are drawn on it instead of being filled
-      // through the CPU. Beside any other GPU the choice needs a name.
-      return only_gpu;
     }
     if (matches > 1 && !ambiguous_gpu_logged.exchange(true, std::memory_order_relaxed)) {
       constexpr char message[] =
@@ -265,7 +204,7 @@ namespace {
     // the verified real render node for the selected PCI device.
     drmDevicePtr opened = nullptr;
     const bool matches = drmGetNodeTypeFromFd(fd) == DRM_NODE_RENDER &&
-      get_device(fd, 0, &opened) == 0 && is_selectable_render_device(opened) &&
+      get_device(fd, 0, &opened) == 0 && is_nvidia_render_device(opened) &&
       pci_matches(*opened->businfo.pci, identity);
     drmFreeDevice(&opened);
     if (!matches) {
@@ -281,7 +220,7 @@ namespace {
     }
     char message[224] {};
     const auto length = std::snprintf(message, sizeof(message),
-      "[vibeshine-kwin-gpu] virtual GBM uses render node %04x:%02x:%02x.%u; seat DRM devices unchanged\n",
+      "[vibeshine-kwin-gpu] virtual GBM uses NVIDIA render node %04x:%02x:%02x.%u; seat DRM devices unchanged\n",
       identity.domain, identity.bus, identity.dev, identity.func);
     if (length > 0) {
       (void)write(STDERR_FILENO, message,
@@ -459,7 +398,7 @@ extern "C" void *vibeshine_kwin_render_device(const void *manager, drmDevicePtr 
       drmDevicePtr render = nullptr;
       const auto get_device = resolve_real_function(real_drm_get_device2, "drmGetDevice2");
       void *selected = nullptr;
-      if (get_device && get_device(fd, 0, &render) == 0 && is_selectable_render_device(render) &&
+      if (get_device && get_device(fd, 0, &render) == 0 && is_nvidia_render_device(render) &&
           pci_matches(*render->businfo.pci, identity)) {
         selected = function(manager, render);
       }

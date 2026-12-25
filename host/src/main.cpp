@@ -64,6 +64,9 @@
 #elif defined(__linux__)
   #include "src/platform/linux/capability_sanitizer.h"
   #include "src/platform/linux/maintenance_cli.h"
+  #if defined(SUNSHINE_BUILD_KWIN) && !defined(SUNSHINE_BUILD_STEAMOS)
+    #include "src/platform/linux/kwin_capture_relay.h"
+  #endif
   #include "src/platform/linux/private_display.h"
   #include "src/platform/linux/display_backend.h"
 
@@ -331,6 +334,16 @@ int main(int argc, char *argv[]) {
     std::fprintf(stderr, "Phase Desk Host: failed to sanitize Linux startup capabilities: %s\n",
                  std::strerror(error_number));
     return 1;
+  }
+  if (argc >= 2 && argv[1] == "--session-kwin-capture"sv) {
+  #if defined(SUNSHINE_BUILD_KWIN) && !defined(SUNSHINE_BUILD_STEAMOS)
+    // The session worker releases its local Wayland, PipeWire and Qt objects
+    // before returning. QtDBus retains a thread until process exit; it must
+    // not run global teardown after the dynamically loaded observer returns.
+    std::_Exit(platf::kwin_capture_relay::run_worker(argc, argv));
+  #else
+    return 2;
+  #endif
   }
   // Block termination before any worker or GPU resource can exist. Every
   // subsequently created thread inherits this mask; one dedicated sigwait()
@@ -794,7 +807,7 @@ int main(int argc, char *argv[]) {
 #ifndef __linux__
   // Other platforms retain their native signal/control handlers. Linux has
   // blocked these signals process-wide and consumes them synchronously above.
-  on_signal(SIGINT, [&shutdown_signal_requested, shutdown_event]() {
+  on_signal(SIGINT, [&shutdown_signal_requested = shutdown_signal_requested, shutdown_event]() {
     shutdown_signal_requested.store(true, std::memory_order_relaxed);
     BOOST_LOG(info) << "Interrupt handler called"sv;
 
@@ -810,7 +823,7 @@ int main(int argc, char *argv[]) {
   #endif
   });
 
-  on_signal(SIGTERM, [&shutdown_signal_requested, shutdown_event]() {
+  on_signal(SIGTERM, [&shutdown_signal_requested = shutdown_signal_requested, shutdown_event]() {
     shutdown_signal_requested.store(true, std::memory_order_relaxed);
     BOOST_LOG(info) << "Terminate handler called"sv;
 
@@ -867,6 +880,9 @@ int main(int argc, char *argv[]) {
     task_pool.stop();
     shutdown_phase_state.set(shutdown_phase::phase_e::task_pool_join);
     task_pool.join();
+#ifdef _WIN32
+    platf::restore_mouse_keys_on_shutdown();
+#endif
   });
 
 #ifdef _WIN32
@@ -904,12 +920,9 @@ int main(int argc, char *argv[]) {
 #endif
 
 #ifdef _WIN32
-  // Reconcile the Vulkan HDR implicit-layer registration with the configured preference. This makes
-  // the Web UI toggle authoritative over the installer's unconditional registration and self-heals
-  // when the installer's (now best-effort) registration was skipped or failed. Only attempt when
-  // running as SYSTEM, since it writes HKLM; the call short-circuits when already in the desired state.
-  if (platf::is_running_as_system()) {
-    platf::set_vulkan_hdr_layer_enabled(config::video.dd.vulkan_hdr_layer);
+  // The service owns the machine-wide registration and applies the saved preference.
+  if (platf::is_running_as_system() && !platf::set_vulkan_hdr_layer_enabled(config::video.dd.vulkan_hdr_layer)) {
+    BOOST_LOG(warning) << "Could not apply the Vulkan HDR layer setting to the Windows registry.";
   }
 #endif
 
@@ -999,7 +1012,7 @@ int main(int argc, char *argv[]) {
 
       VDISPLAY::ensure_display_result encoder_probe_display_result {};
       if (config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled) {
-        encoder_probe_display_result = VDISPLAY::ensure_display(required_adapter_luid);
+        encoder_probe_display_result = VDISPLAY::ensure_display(required_adapter_luid, true);
       }
       auto cleanup_encoder_probe_display = util::fail_guard([&encoder_probe_display_result]() {
         VDISPLAY::cleanup_ensure_display(encoder_probe_display_result);
@@ -1341,6 +1354,9 @@ int main(int argc, char *argv[]) {
   task_pool.stop();
   shutdown_phase_state.set(shutdown_phase::phase_e::task_pool_join);
   task_pool.join();
+#ifdef _WIN32
+  platf::restore_mouse_keys_on_shutdown();
+#endif
   runtime_teardown_guard.disable();
 
   // stop system tray

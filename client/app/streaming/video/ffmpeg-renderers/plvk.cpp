@@ -12,8 +12,9 @@
 
 #include <libavutil/hwcontext_vulkan.h>
 
-#include <vector>
 #include <set>
+#include <string.h>
+#include <vector>
 
 #ifndef VK_KHR_video_decode_av1
 #define VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME "VK_KHR_video_decode_av1"
@@ -543,6 +544,9 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
         vkDeviceContext->lock_queue = lockQueue;
         vkDeviceContext->unlock_queue = unlockQueue;
 #endif
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(60, 32, 100) && PL_API_VER >= 387
+        vkDeviceContext->queue_flags = m_Vulkan->queue_graphics.flags;
+#endif
 
         // Populate the device queues for decoding this video format
         if (!populateQueues(params->videoFormat)) {
@@ -825,13 +829,6 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
         return;
     }
 
-    // Adjust the swapchain if the colorspace of incoming frames has changed
-    if (!pl_color_space_equal(&mappedFrame.color, &m_LastColorspace)) {
-        m_LastColorspace = mappedFrame.color;
-        SDL_assert(pl_color_space_equal(&mappedFrame.color, &m_LastColorspace));
-        pl_swapchain_colorspace_hint(m_Swapchain, &mappedFrame.color);
-    }
-
     // Reserve enough space to avoid allocating under the overlay lock
     pl_overlay_part overlayParts[Overlay::OverlayMax] = {};
     std::vector<pl_tex> texturesToDestroy;
@@ -937,6 +934,23 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
         event.type = SDL_RENDER_DEVICE_RESET;
         SDL_PushEvent(&event);
         goto UnmapExit;
+    }
+
+    // Apply the colorspace hint for subsequent frames after submitting the
+    // current frame. The hint takes the lock held from start_frame to submit_frame.
+    if (!pl_color_space_equal(&mappedFrame.color, &m_LastColorspace)) {
+        m_LastColorspace = mappedFrame.color;
+
+#ifdef Q_OS_DARWIN
+        // The Metal layer displays BT.709 with the sRGB gamma curve.
+        if (pl_color_space_equal(&mappedFrame.color, &pl_color_space_bt709)) {
+            pl_swapchain_colorspace_hint(m_Swapchain, &pl_color_space_srgb);
+        }
+        else
+#endif
+        {
+            pl_swapchain_colorspace_hint(m_Swapchain, &mappedFrame.color);
+        }
     }
 
 #ifdef Q_OS_WIN32

@@ -3,6 +3,7 @@
 #include "settings/appsettings.h"
 #include "settings/playtime.h"
 #include "settings/streamingpreferences.h"
+#include <utility>
 
 AppModel::AppModel(QObject *parent)
     : QAbstractListModel(parent)
@@ -13,6 +14,16 @@ AppModel::AppModel(QObject *parent)
 
 void AppModel::initialize(ComputerManager* computerManager, int computerIndex, bool showHiddenGames)
 {
+    // The row of ComputerModel, which lists getComputers() in the same order.
+    const QVector<QSharedPointer<NvComputer>> computers = computerManager->getComputers();
+    Q_ASSERT(computerIndex >= 0 && computerIndex < computers.count());
+    initialize(computerManager,
+               computerIndex >= 0 && computerIndex < computers.count() ? computers[computerIndex]->uuid : QString(),
+               showHiddenGames);
+}
+
+void AppModel::initialize(ComputerManager* computerManager, QString computerUuid, bool showHiddenGames)
+{
     // Re-initialising is legitimate (the unlock flow reuses one model across wakes) and used
     // to stack a second connection on top of the first, so every state change was handled
     // twice. AppsScreen never hit it because it builds a fresh model each time.
@@ -22,16 +33,35 @@ void AppModel::initialize(ComputerManager* computerManager, int computerIndex, b
     }
 
     m_ComputerManager = computerManager;
+    m_Computer.clear();
+    m_CurrentGameId = 0;
+    m_ShowHiddenGames = showHiddenGames;
     connect(m_ComputerManager, &ComputerManager::computerStateChanged,
             this, &AppModel::handleComputerStateChanged);
 
-    Q_ASSERT(computerIndex >= 0 && computerIndex < m_ComputerManager->getComputers().count());
-    m_Computer = m_ComputerManager->getComputers().at(computerIndex);
-    m_CurrentGameId = m_Computer->currentGameId;
-    m_ShowHiddenGames = showHiddenGames;
+    const QVector<QSharedPointer<NvComputer>> computers = m_ComputerManager->getComputers();
+    for (const QSharedPointer<NvComputer>& computer : computers) {
+        if (computer->uuid == computerUuid) {
+            m_Computer = computer;
+            break;
+        }
+    }
+
+    Q_ASSERT(!m_Computer.isNull());
+    if (m_Computer.isNull()) {
+        return;
+    }
+
     m_CategoryOverrides = PlaytimeManager::get()->categoryOverridesOn(m_Computer->uuid);
 
-    updateAppList(m_Computer->appList);
+    QVector<NvApp> appList;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        m_CurrentGameId = m_Computer->currentGameId;
+        appList = m_Computer->appList;
+    }
+
+    updateAppList(appList);
 }
 
 int AppModel::getRunningAppId()
@@ -223,7 +253,7 @@ QVariant AppModel::data(const QModelIndex &index, int role) const
     case NameRole:
         return app.name;
     case RunningRole:
-        return m_Computer->currentGameId == app.id;
+        return m_CurrentGameId == app.id;
     case BoxArtRole:
         // FIXME: const-correctness
         return const_cast<BoxArtManager&>(m_BoxArtManager).loadBoxArt(m_Computer, app);
@@ -322,19 +352,30 @@ void AppModel::updateAppList(QVector<NvApp> newList)
 
     QVector<NvApp> newVisibleList = getVisibleApps(newList);
 
-    // Process removals and updates first
+    // Process removals and updates first, keeping remaining entries in the
+    // relative order of newVisibleList so the insertion pass reproduces its
+    // exact ordering (including name ties).
+    int lastNewIndex = -1;
     for (int i = 0; i < m_VisibleApps.count(); i++) {
         const NvApp& existingApp = m_VisibleApps.at(i);
 
         bool found = false;
-        for (const NvApp& newApp : std::as_const(newVisibleList)) {
+        for (int j = lastNewIndex + 1; j < newVisibleList.count(); j++) {
+            const NvApp& newApp = newVisibleList.at(j);
             if (existingApp.id == newApp.id) {
+                // If the sort key changed, remove it here and let the insertion
+                // pass re-insert it at its new sorted position.
+                if (existingApp.name.toLower() != newApp.name.toLower()) {
+                    break;
+                }
+
                 // If the data changed, update it in our list
                 if (existingApp != newApp) {
                     m_VisibleApps.replace(i, newApp);
                     emit dataChanged(createIndex(i, 0), createIndex(i, 0));
                 }
 
+                lastNewIndex = j;
                 found = true;
                 break;
             }
@@ -352,32 +393,11 @@ void AppModel::updateAppList(QVector<NvApp> newList)
     reloadPinned();
 
     // Process additions now
-    for (const NvApp& newApp : std::as_const(newVisibleList)) {
-        int insertionIndex = m_VisibleApps.size();
-        bool found = false;
-        // ⚠️ Shared with NvComputer::sortAppList() — see nvapp.h. The two must produce the
-        // same order or the assert at the end of this function fires in a debug build.
-        int ob = appSortOrder(newApp.name, m_Pinned);
-
-        for (int i = 0; i < m_VisibleApps.count(); i++) {
-            const NvApp& existingApp = m_VisibleApps.at(i);
-
-            if (existingApp.id == newApp.id) {
-                found = true;
-                break;
-            }
-            else {
-                int oa = appSortOrder(existingApp.name, m_Pinned);
-                if (oa != ob ? ob < oa : existingApp.name.toLower() > newApp.name.toLower()) {
-                    insertionIndex = i;
-                    break;
-                }
-            }
-        }
-
-        if (!found) {
-            beginInsertRows(QModelIndex(), insertionIndex, insertionIndex);
-            m_VisibleApps.insert(insertionIndex, newApp);
+    for (int i = 0; i < newVisibleList.count(); i++) {
+        const NvApp& newApp = newVisibleList.at(i);
+        if (i >= m_VisibleApps.count() || m_VisibleApps.at(i) != newApp) {
+            beginInsertRows(QModelIndex(), i, i);
+            m_VisibleApps.insert(i, newApp);
             endInsertRows();
         }
     }
@@ -429,17 +449,29 @@ bool AppModel::sortVisibleApps()
     return true;
 }
 
-void AppModel::handleComputerStateChanged(NvComputer* computer)
+void AppModel::handleComputerStateChanged(QSharedPointer<NvComputer> computer)
 {
     // Ignore updates for computers that aren't ours
     if (computer != m_Computer) {
         return;
     }
 
+    NvComputer::ComputerState state;
+    NvComputer::PairState pairState;
+    QVector<NvApp> appList;
+    int currentGameId;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        state = m_Computer->state;
+        pairState = m_Computer->pairState;
+        appList = m_Computer->appList;
+        currentGameId = m_Computer->currentGameId;
+    }
+
     // If the computer has gone offline or we've been unpaired,
     // signal the UI so we can go back to the PC view.
-    if (m_Computer->state == NvComputer::CS_OFFLINE ||
-            m_Computer->pairState == NvComputer::PS_NOT_PAIRED) {
+    if (state == NvComputer::CS_OFFLINE ||
+            pairState == NvComputer::PS_NOT_PAIRED) {
         emit computerLost();
         return;
     }
@@ -447,15 +479,18 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
     // First, process additions/removals from the app list. This
     // is required because the new game may now be running, so
     // we can't check that first.
-    if (computer->appList != m_AllApps) {
-        updateAppList(computer->appList);
+    if (appList != m_AllApps) {
+        updateAppList(appList);
     }
 
     // Finally, process changes to the active app
-    if (computer->currentGameId != m_CurrentGameId) {
+    if (currentGameId != m_CurrentGameId) {
+        int oldGameId = m_CurrentGameId;
+        m_CurrentGameId = currentGameId;
+
         // First, invalidate the running state of newly running game
         for (int i = 0; i < m_VisibleApps.count(); i++) {
-            if (m_VisibleApps[i].id == computer->currentGameId) {
+            if (m_VisibleApps[i].id == m_CurrentGameId) {
                 emit dataChanged(createIndex(i, 0),
                                  createIndex(i, 0),
                                  QVector<int>() << RunningRole);
@@ -464,9 +499,9 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
         }
 
         // Next, invalidate the running state of the old game (if it exists)
-        if (m_CurrentGameId != 0) {
+        if (oldGameId != 0) {
             for (int i = 0; i < m_VisibleApps.count(); i++) {
-                if (m_VisibleApps[i].id == m_CurrentGameId) {
+                if (m_VisibleApps[i].id == oldGameId) {
                     emit dataChanged(createIndex(i, 0),
                                      createIndex(i, 0),
                                      QVector<int>() << RunningRole);
@@ -474,17 +509,20 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
                 }
             }
         }
-
-        // Now update our internal state
-        m_CurrentGameId = m_Computer->currentGameId;
     }
 }
 
-void AppModel::handleBoxArtLoaded(NvComputer* computer, NvApp app, QUrl /* image */)
+void AppModel::handleBoxArtLoaded(QSharedPointer<NvComputer> computer, NvApp app, QUrl /* image */)
 {
     Q_ASSERT(computer == m_Computer);
 
-    int index = m_VisibleApps.indexOf(app);
+    int index = -1;
+    for (int i = 0; i < m_VisibleApps.count(); i++) {
+        if (m_VisibleApps.at(i).id == app.id) {
+            index = i;
+            break;
+        }
+    }
 
     // Make sure we're not delivering a callback to an app that's already been removed
     if (index >= 0) {

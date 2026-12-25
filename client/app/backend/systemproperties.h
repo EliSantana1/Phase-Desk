@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QRect>
 #include <QVariantMap>
+#include <QThread>
 
 #include "SDL_compat.h"
 

@@ -2,8 +2,9 @@
 
 #include <QtDebug>
 #include <QDir>
-#include <QStandardPaths>
 #include <QSettings>
+#include <QFile>
+#include <QStandardPaths>
 #include <QCoreApplication>
 
 QString Path::s_CacheDir;

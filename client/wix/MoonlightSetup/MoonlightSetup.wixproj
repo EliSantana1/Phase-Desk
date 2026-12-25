@@ -6,6 +6,9 @@
     <DefineConstants>Debug</DefineConstants>
   </PropertyGroup>
   <PropertyGroup>
+    <DefineConstants>$(DefineConstants);GameInputRedistMsi=$(PkgMicrosoft_GameInput)\redist\GameInputRedist.msi</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup>
     <OutputPath>$(INSTALLER_FOLDER)\</OutputPath>
     <IntermediateOutputPath>$(BUILD_FOLDER)\</IntermediateOutputPath>
   </PropertyGroup>

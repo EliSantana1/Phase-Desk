@@ -52,7 +52,7 @@
 #include "vibeshine_drm_version.h"
 
 #define DRIVER_NAME	"vibeshine_drm"
-#define DRIVER_DESC	"Phase Desk HDR Virtual Display"
+#define DRIVER_DESC	"Vibeshine HDR Virtual Display"
 #define DRIVER_MAJOR	1
 #define DRIVER_MINOR	5
 
@@ -1128,7 +1128,7 @@ module_exit(vkms_exit);
 
 MODULE_AUTHOR("Haneen Mohammed <hamohammed.sa@gmail.com>");
 MODULE_AUTHOR("Rodrigo Siqueira <rodrigosiqueiramelo@gmail.com>");
-MODULE_AUTHOR("Phase Desk contributors");
+MODULE_AUTHOR("Vibeshine contributors");
 MODULE_DESCRIPTION(DRIVER_DESC);
 MODULE_VERSION(VIBESHINE_DRM_VERSION);
 MODULE_IMPORT_NS("DMA_BUF");

@@ -7,6 +7,7 @@
 
 #include <QAtomicInt>
 #include <QElapsedTimer>
+#include <QMap>
 #include <QSemaphore>
 #include <QQuickWindow>
 #include <QStringList>
@@ -14,6 +15,7 @@
 
 #include <Limelight.h>
 #include <opus_multistream.h>
+#include "backend/nvcomputer.h"
 #include "settings/streamingpreferences.h"
 #include "input/input.h"
 #include "video/decoder.h"
@@ -145,7 +147,7 @@ public:
     Q_INVOKABLE bool endedWithQuit() const { return m_EndedWithQuit; }
     Q_INVOKABLE QString hostUuid() const { return m_Computer ? m_Computer->uuid : QString(); }
 
-    explicit Session(NvComputer* computer, NvApp& app, StreamingPreferences *preferences = nullptr);
+    explicit Session(QSharedPointer<NvComputer> computer, NvApp& app, StreamingPreferences *preferences = nullptr);
     virtual ~Session();
 
     Q_INVOKABLE bool initialize(QQuickWindow* qtWindow);
@@ -172,6 +174,8 @@ public:
     // session on a host with two GPUs is encoded by the GPU of the host's screen, which the
     // host may list on its own (NvComputer::desktopCodecModeSupport).
     int serverCodecModes() const;
+    // The same list exactly as the host sent it, for the network library only.
+    int rawServerCodecModes() const;
     // The main window's card said Resume: rejoin what the host runs (/resume), even when this
     // process's first look at the host did not see it running yet.
     Q_INVOKABLE void setForceResume(bool on) { m_ForceResume = on; }
@@ -195,7 +199,7 @@ public:
 
     // Host and app of this session — used by the live Stream Settings overlay to
     // resolve which profile layer (per-game / host profile / global) to save to.
-    NvComputer* getComputer() const { return m_Computer; }
+    NvComputer* getComputer() const { return m_Computer.data(); }
 
     // The colour range this stream negotiated. PyroWave (6.4.0) carries none in its
     // bitstream, so its decoder stamps each frame with this one.
@@ -368,13 +372,14 @@ signals:
 
     void sessionFinished(int portTestResult);
 
-    // Emitted after sessionFinished() when the session is ready to be destroyed
-    void readyForDeletion();
-
     void launchWarningsChanged();
 
 private:
     void exec();
+
+    void handleConnectionTerminated(int errorCode);
+
+    void dispatchDeferredCleanup();
 
     bool startConnectionAsync();
 
@@ -403,7 +408,8 @@ private:
     void updatePointerEdgeBand();
 
 
-    void getWindowDimensions(int& x, int& y,
+    void getWindowDimensions(int desiredWidth, int desiredHeight, bool onlyPixelPerfect,
+                             int& x, int& y,
                              int& width, int& height);
 
     void toggleFullscreen();
@@ -449,9 +455,6 @@ private:
 
     static
     void clConnectionTerminated(int errorCode);
-
-    static
-    void clLogMessage(const char* format, ...);
 
     static
     void clRumble(unsigned short controllerNumber, unsigned short lowFreqMotor, unsigned short highFreqMotor);
@@ -523,7 +526,7 @@ private:
     STREAM_CONFIGURATION m_StreamConfig;
     DECODER_RENDERER_CALLBACKS m_VideoCallbacks;
     AUDIO_RENDERER_CALLBACKS m_AudioCallbacks;
-    NvComputer* m_Computer;
+    QSharedPointer<NvComputer> m_Computer;
     NvApp m_App;
     SDL_Window* m_Window;
 
@@ -545,6 +548,8 @@ private:
     QQuickWindow* m_QtWindow;
     bool m_UnexpectedTermination;
     bool m_NoVideoTraffic = false;
+    // The ports named in the "no video" message, kept until the connectivity test has run.
+    QString m_NoVideoPorts;
     // The host started the session but ended it, or sent nothing, before a single picture.
     bool m_HostSentNoPicture = false;
     // Set from the launch/resume response: the host is capturing a virtual display.
@@ -559,6 +564,7 @@ private:
     int m_RcVideoCodec = -1;
     int m_RcHostScale = INT_MIN;   // INT_MIN: unchanged
     bool m_RcEnableHdr = false;
+    int m_TerminationErrorCode;
     SdlInputHandler* m_InputHandler;
     int m_MouseEmulationRefCount;
     int m_FlushingWindowEventsRef;

@@ -7,7 +7,7 @@
 #include <linux/slab.h>
 
 /*
- * Phase Desk tracks current VKMS, while the packaged driver also supports the
+ * Vibeshine tracks current VKMS, while the packaged driver also supports the
  * Linux 6.16 DRM API used by SteamOS 3.8. Keep compatibility decisions here
  * so that the imported code stays readable and each kernel-era fallback has
  * one documented boundary.
@@ -38,7 +38,7 @@
 #define VIBESHINE_DRM_HAS_BACKGROUND_COLOR 0
 #endif
 
-/* Phase Desk's VRR-aware DRM vblank-helper path requires Linux 7.0. */
+/* Vibeshine's VRR-aware DRM vblank-helper path requires Linux 7.0. */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 0, 0)
 #define VIBESHINE_DRM_HAS_VBLANK_HELPER 1
 #define VIBESHINE_DRM_HAS_SHARPNESS_STRENGTH 1
@@ -59,31 +59,6 @@
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(7, 2, 0)
 #define drm_atomic_commit drm_atomic_state
-#endif
-
-/*
- * Initial-state hooks. Linux 7.4 removed drm_plane_funcs.reset and drm_crtc_funcs.reset
- * (and their helpers) in favour of atomic_create_state; connectors still have both. The
- * Makefile tests the kernel's headers for the old helpers; these are the fallbacks for a
- * build that bypasses it.
- */
-#ifndef VIBESHINE_DRM_HAS_SHADOW_PLANE_RESET
-#define VIBESHINE_DRM_HAS_SHADOW_PLANE_RESET (LINUX_VERSION_CODE < KERNEL_VERSION(7, 4, 0))
-#endif
-#ifndef VIBESHINE_DRM_HAS_CRTC_RESET
-#define VIBESHINE_DRM_HAS_CRTC_RESET (LINUX_VERSION_CODE < KERNEL_VERSION(7, 4, 0))
-#endif
-#ifndef VIBESHINE_DRM_HAS_CONNECTOR_RESET
-#define VIBESHINE_DRM_HAS_CONNECTOR_RESET 1
-#endif
-
-/* The connector's initial-state hook, whichever form this kernel has. */
-#if VIBESHINE_DRM_HAS_CONNECTOR_RESET
-#define VIBESHINE_DRM_CONNECTOR_INITIAL_STATE \
-	.reset = drm_atomic_helper_connector_reset
-#else
-#define VIBESHINE_DRM_CONNECTOR_INITIAL_STATE \
-	.atomic_create_state = drm_atomic_helper_connector_create_state
 #endif
 
 #endif /* _VIBESHINE_DRM_COMPAT_H_ */

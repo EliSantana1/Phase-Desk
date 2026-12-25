@@ -10,7 +10,7 @@ ComputerSeeker::ComputerSeeker(ComputerManager *manager, QString computerName, Q
       m_TimeoutTimer(new QTimer(this))
 {
     // If we know this computer, send a WOL packet to wake it up in case it is asleep.
-    NvComputer* matchingComputer = findMatchingComputer();
+    QSharedPointer<NvComputer> matchingComputer = findMatchingComputer();
     if (matchingComputer) {
         // A command-line launch is a wake too: drop the hold, or polling would never see the
         // host come back (NvComputer::heldAsleep).
@@ -39,7 +39,7 @@ void ComputerSeeker::start(int timeout)
     //
     // NB: We don't do this unconditionally because it will wipe out the user's
     // manual address if they pass another reachable hostname/address.
-    NvComputer* known = findMatchingComputer();
+    QSharedPointer<NvComputer> known = findMatchingComputer();
     if (!known) {
         m_ComputerManager->addNewHostManually(m_ComputerName);
         m_ComputerManager->startPolling();
@@ -62,7 +62,7 @@ void ComputerSeeker::start(int timeout)
     });
 }
 
-void ComputerSeeker::onComputerUpdated(NvComputer *computer)
+void ComputerSeeker::onComputerUpdated(QSharedPointer<NvComputer> computer)
 {
     if (!m_TimeoutTimer->isActive()) {
         return;
@@ -74,12 +74,17 @@ void ComputerSeeker::onComputerUpdated(NvComputer *computer)
     }
 }
 
-bool ComputerSeeker::matchComputer(NvComputer *computer) const
+bool ComputerSeeker::matchComputer(QSharedPointer<NvComputer> computer) const
 {
     QString value = m_ComputerName.toLower();
 
-    if (computer->name.toLower() == value || computer->uuid.toLower() == value) {
-        return true;
+    {
+        QReadLocker lock(&computer->lock);
+        if (computer->name.toLower() == value ||
+            computer->uuid.toLower() == value ||
+            (!computer->serverId.isEmpty() && computer->serverId.toLower() == value)) {
+            return true;
+        }
     }
 
     const auto uniqueAddresses = computer->uniqueAddresses();
@@ -92,20 +97,21 @@ bool ComputerSeeker::matchComputer(NvComputer *computer) const
     return false;
 }
 
-NvComputer* ComputerSeeker::findMatchingComputer() const
+QSharedPointer<NvComputer> ComputerSeeker::findMatchingComputer() const
 {
     const auto computers = m_ComputerManager->getComputers();
-    for (NvComputer* computer : computers) {
+    for (const QSharedPointer<NvComputer>& computer : computers) {
         if (this->matchComputer(computer)) {
             return computer;
         }
     }
 
-    return nullptr;
+    return QSharedPointer<NvComputer>();
 }
 
-bool ComputerSeeker::isOnline(NvComputer *computer) const
+bool ComputerSeeker::isOnline(QSharedPointer<NvComputer> computer) const
 {
+    QReadLocker lock(&computer->lock);
     return computer->state == NvComputer::CS_ONLINE;
 }
 

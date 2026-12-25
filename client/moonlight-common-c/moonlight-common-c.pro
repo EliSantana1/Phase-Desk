@@ -28,13 +28,35 @@ win32 {
 
     INCLUDEPATH += $$PWD/../libs/windows/include
     DEFINES += HAS_QOS_FLOWID=1 HAS_PQOS_FLOWID=1
+
+    # expat: the pairing code (src/Pairing.c) parses the host's XML with it. Moonlight links a
+    # prebuilt libexpat.dll here; Phase Desk compiles expat's own source in (expat/VERSION.txt),
+    # so x64 and ARM64 build from the same files and there is no extra DLL to ship.
+    EXPAT_DIR = $$PWD/expat/lib
+    # expat/win holds expat_config.h, which expat's own build would generate.
+    INCLUDEPATH += $$EXPAT_DIR $$PWD/expat/win
+    # The same sources expat's own CMake build uses on Windows.
+    DEFINES += XML_STATIC
+    SOURCES += \
+        $$EXPAT_DIR/xcs.c \
+        $$EXPAT_DIR/xmlparse.c \
+        $$EXPAT_DIR/xmlrole.c \
+        $$EXPAT_DIR/xmltok.c \
+        $$EXPAT_DIR/random_rand_s.c
 }
 macx:!disable-prebuilts {
     INCLUDEPATH += $$PWD/../libs/mac/include
 }
 unix:if(!macx|disable-prebuilts) {
     CONFIG += link_pkgconfig
-    PKGCONFIG += openssl
+    PKGCONFIG += expat
+
+    # We have our own static OpenSSL build for Steam Link
+    if(!config_SL|disable-prebuilts) {
+        PKGCONFIG += openssl
+    } else {
+        INCLUDEPATH += $$PWD/../libs/steamlink/include
+    }
 }
 
 COMMON_C_DIR = $$PWD/moonlight-common-c
@@ -61,6 +83,7 @@ SOURCES += \
     $$COMMON_C_DIR/src/InputStream.c \
     $$COMMON_C_DIR/src/LinkedBlockingQueue.c \
     $$COMMON_C_DIR/src/Misc.c \
+    $$COMMON_C_DIR/src/Pairing.c \
     $$COMMON_C_DIR/src/Platform.c \
     $$COMMON_C_DIR/src/PlatformCrypto.c \
     $$COMMON_C_DIR/src/PlatformSockets.c \
@@ -71,6 +94,7 @@ SOURCES += \
     $$COMMON_C_DIR/src/SdpGenerator.c \
     $$COMMON_C_DIR/src/SimpleStun.c \
     $$COMMON_C_DIR/src/VideoDepacketizer.c \
+    $$COMMON_C_DIR/src/VideoFormats.c \
     $$COMMON_C_DIR/src/VideoStream.c
 HEADERS += \
     $$COMMON_C_DIR/src/Limelight.h

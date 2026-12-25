@@ -1,8 +1,13 @@
-#include <Limelight.h>
 #include "ffmpeg.h"
+#include <Limelight.h>
 #include "utils.h"
 #include "streaming/session.h"
 #include "diagnostics/gputrace.h"
+
+#include <QMap>
+
+#include <stdio.h>
+#include <string.h>
 
 #include <h264_stream.h>
 
@@ -3005,6 +3010,7 @@ void FFmpegVideoDecoder::writeBuffer(PLENTRY entry, int& offset)
 #endif
         {
             stream->sps->num_ref_frames = 1;
+            stream->sps->vui_parameters_present_flag = 1;
             stream->sps->vui.max_dec_frame_buffering = 1;
 
             // NVENC doesn't seem to add bitstream restrictions anymore (591.59),
@@ -3424,7 +3430,7 @@ void FFmpegVideoDecoder::decoderThreadProc()
                     // request an IDR frame to reset our decoder state.
                     LiRequestIdrFrame();
                 }
-            } while (err == AVERROR(EAGAIN) && !SDL_AtomicGet(&m_DecoderThreadShouldQuit));
+            } while (err == AVERROR(EAGAIN) && m_FramesIn != m_FramesOut && !SDL_AtomicGet(&m_DecoderThreadShouldQuit));
 
             if (err != 0) {
                 // Free the frame if we failed to submit it
@@ -3671,6 +3677,15 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                     "avcodec_send_packet() failed: %s (frame %d)",
                     errorstring,
                     du->frameNumber);
+
+        // A failed submission can leave the rejected packet stuck inside the
+        // decoder, which makes every later avcodec_send_packet() call fail with
+        // EAGAIN, including the IDR frame we're about to request. Flush the
+        // decoder so that IDR frame is accepted. This also discards any frames
+        // that were submitted but not output yet.
+        avcodec_flush_buffers(m_VideoDecoderCtx);
+        m_FramesIn = m_FramesOut;
+        m_FrameInfoQueue.clear();
 
         // If we've failed a bunch of decodes in a row, the decoder/renderer is
         // clearly unhealthy, so let's generate a synthetic reset event to trigger

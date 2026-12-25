@@ -1,11 +1,11 @@
-# Phase Desk HDR virtual DRM driver
+# Vibeshine HDR virtual DRM driver
 
-This directory contains Phase Desk's out-of-tree virtual KMS driver. It is
+This directory contains Vibeshine's out-of-tree virtual KMS driver. It is
 derived from the Linux 7.2 VKMS driver and retains the upstream SPDX license
 identifiers on every source file. The imported upstream revision is Linux tag `v7.2`
 (`237a1c39e8df`).
 
-Phase Desk's changes give each configfs-created virtual connector a stable HDR10
+Vibeshine's changes give each configfs-created virtual connector a stable HDR10
 monitor contract:
 
 - a CTA-861 EDID advertising BT.2020, PQ, HLG, and static HDR metadata;
@@ -147,7 +147,7 @@ launches the authorization prompt automatically. Confirm it, reboot, and
 approve the pending firmware confirmations once. A noninteractive package
 frontend that cannot display the prompt should be retried from a terminal.
 
-DKMS signs rebuilt modules with the same key after future kernel and Phase Desk
+DKMS signs rebuilt modules with the same key after future kernel and Vibeshine
 updates. The helper requests both certificate enrollment and Linux MOK-list
 trust, because enrollment alone does not put MOK keys in the kernel's trusted
 module keyring.

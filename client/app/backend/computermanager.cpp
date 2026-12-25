@@ -1,6 +1,7 @@
 #include "computermanager.h"
 #include "boxartmanager.h"
 #include "codectest.h"
+#include "identitymanager.h"
 #include "nvhttp.h"
 #include "nvpairingmanager.h"
 #include "../settings/appsettings.h"
@@ -13,13 +14,112 @@
 #include <QStringList>
 #include <QThread>
 #include <QThreadPool>
+#include <QRunnable>
+#include <QScopedPointer>
+#include <QSet>
+#include <QSettings>
 
 #include <algorithm>
 #include <QCoreApplication>
-#include <QRandomGenerator>
+#include <QSslCertificate>
+#include <QSslError>
+#include <QUrl>
+
+#include <algorithm>
+#include <utility>
 
 #define SER_HOSTS "hosts"
 #define SER_HOSTS_BACKUP "hostsbackup"
+
+#define IDENTITY_POLL_TIMEOUT_MS 2000
+#define IDENTITY_ADD_TIMEOUT_MS 5000
+
+struct ServerIdentityDeleter
+{
+    static inline void cleanup(PSERVER_IDENTITY id)
+    {
+        LiFreeServerIdentity(id);
+    }
+};
+
+struct VerifiedServerIdentity
+{
+    QString serverId;
+    bool valid = false;
+    int status = LI_SID_FAILED;
+};
+
+static VerifiedServerIdentity fetchVerifiedServerIdentity(const NvAddress& address,
+                                                          uint16_t httpsPort,
+                                                          uint32_t timeoutMs)
+{
+    VerifiedServerIdentity out;
+    PSERVER_IDENTITY rawId = nullptr;
+    QByteArray addrUtf8 = address.address().toUtf8();
+    QByteArray clientCertPem = IdentityManager::get()->getCertificate();
+    QByteArray clientKeyPem = IdentityManager::get()->getPrivateKey();
+
+    SERVER_IDENTITY_CONFIG config = {};
+    config.address = addrUtf8.constData();
+    config.httpsPort = httpsPort;
+    config.timeoutMs = timeoutMs;
+    config.clientCertPem = clientCertPem.constData();
+    config.clientKeyPem = clientKeyPem.constData();
+
+    out.status = LiFetchServerIdentity(&config, &rawId);
+    QScopedPointer<SERVER_IDENTITY, ServerIdentityDeleter> id(rawId);
+
+    if (out.status == LI_SID_OK && id && id->serverId != nullptr) {
+        out.serverId = QString::fromUtf8(id->serverId);
+        out.valid = true;
+        return out;
+    }
+
+    if (out.status == LI_SID_VERIFY_TRUST && id && id->serverId != nullptr && id->peerCertChainPem != nullptr) {
+        QList<QSslCertificate> chain = QSslCertificate::fromData(QByteArray(id->peerCertChainPem));
+        if (chain.isEmpty()) {
+            qWarning() << "Failed to parse peer certificate chain for" << address.address();
+            return out;
+        }
+
+        // Verify CA chain trust, validity dates, and hostname match against the OS trust store
+        QList<QSslError> errors = QSslCertificate::verify(chain, address.address());
+        if (!errors.isEmpty()) {
+            qWarning() << "CA trust verification failed for" << address.address() << ":" << errors;
+            return out;
+        }
+
+        out.serverId = QString::fromUtf8(id->serverId);
+        out.valid = true;
+        return out;
+    }
+
+    return out;
+}
+
+static bool legacyPairedCertMatchesIdentity(const QSslCertificate& savedCert,
+                                            const NvAddress& address,
+                                            uint16_t httpsPort,
+                                            const QString& verifiedServerId)
+{
+    if (savedCert.isNull()) {
+        return true;
+    }
+
+    QByteArray certPem = savedCert.toPem();
+    QByteArray addrUtf8 = address.address().toUtf8();
+    PSERVER_IDENTITY rawLegacyId = nullptr;
+    int status = LiComputeServerIdentityFromCert(certPem.constData(),
+                                                 addrUtf8.constData(),
+                                                 httpsPort,
+                                                 &rawLegacyId);
+    QScopedPointer<SERVER_IDENTITY, ServerIdentityDeleter> legacyId(rawLegacyId);
+
+    return (status == LI_SID_OK || status == LI_SID_VERIFY_TRUST) &&
+           legacyId &&
+           legacyId->serverId != nullptr &&
+           QString::fromUtf8(legacyId->serverId) == verifiedServerId;
+}
 
 class PcMonitorThread : public QThread
 {
@@ -29,8 +129,9 @@ class PcMonitorThread : public QThread
 #define POLLS_PER_APPLIST_FETCH 10
 
 public:
-    PcMonitorThread(NvComputer* computer)
-        : m_Computer(computer)
+    PcMonitorThread(ComputerManager* computerManager, QSharedPointer<NvComputer> computer)
+        : m_ComputerManager(computerManager),
+          m_Computer(computer)
     {
         setObjectName("Polling thread for " + computer->name);
     }
@@ -38,7 +139,26 @@ public:
 private:
     bool tryPollComputer(QNetworkAccessManager* nam, NvAddress address, bool& changed)
     {
-        NvHTTP http(address, 0, m_Computer->serverCert, !m_Computer->isNvidiaServerSoftware, nam);
+        QString computerUuid;
+        QString computerName;
+        QString serverId;
+        QSslCertificate serverCert;
+        bool isNvidiaServerSoftware;
+        uint16_t httpsPort;
+        {
+            QReadLocker lock(&m_Computer->lock);
+            computerUuid = m_Computer->uuid;
+            computerName = m_Computer->name;
+            serverId = m_Computer->serverId;
+            serverCert = m_Computer->serverCert;
+            isNvidiaServerSoftware = m_Computer->isNvidiaServerSoftware;
+            httpsPort = (m_Computer->state == NvComputer::CS_ONLINE && address == m_Computer->activeAddress)
+                            ? m_Computer->activeHttpsPort
+                            : 0;
+        }
+
+        bool isCaTrusted = NvComputer::isCaTrustedServerId(serverId);
+        NvHTTP http(address, httpsPort, serverCert, !isNvidiaServerSoftware, nam, isCaTrusted);
 
         QString serverInfo;
         try {
@@ -51,10 +171,135 @@ private:
         // exception here escapes the polling thread entirely rather than returning false.
         NvComputer newState(http, serverInfo);
 
-        // Ensure the machine that responded is the one we intended to contact
-        if (m_Computer->uuid != newState.uuid) {
-            qInfo() << "Found unexpected PC" << newState.name << "looking for" << m_Computer->name;
-            return false;
+        if (serverId.isEmpty()) {
+            // Unmigrated legacy host: verify legacy uniqueid once, then migrate to the new identity
+            if (newState.legacyUniqueId != computerUuid) {
+                qInfo() << "Found unexpected PC" << newState.name << "looking for" << computerName;
+                return false;
+            }
+
+            uint16_t verifiedHttpsPort = http.httpsPort();
+            VerifiedServerIdentity verified = fetchVerifiedServerIdentity(address, verifiedHttpsPort, IDENTITY_POLL_TIMEOUT_MS);
+            if (!verified.valid) {
+                return false;
+            }
+
+            if (!legacyPairedCertMatchesIdentity(serverCert, address, verifiedHttpsPort, verified.serverId)) {
+                qWarning() << "Saved legacy certificate for" << computerName
+                           << "does not match verified identity at" << address.toString();
+                return false;
+            }
+
+            {
+                QReadLocker lock(&m_ComputerManager->m_Lock);
+                QSharedPointer<NvComputer> owner = m_ComputerManager->findHostByServerIdLocked(verified.serverId);
+                if (owner && owner != m_Computer) {
+                    QReadLocker ownerLock(&owner->lock);
+                    qWarning() << "Refusing to migrate" << computerName
+                               << "to server ID already owned by" << owner->name;
+                    return false;
+                }
+            }
+
+            if (NvComputer::isCaTrustedServerId(verified.serverId)) {
+                // Re-verify over OS-CA-trusted HTTPS so we don't accept stale pinned-cert or HTTP-only state
+                http.setPreferHttps(true);
+                http.setServerCert(QSslCertificate());
+                try {
+                    serverInfo = http.getServerInfo(NvHTTP::NvLogLevel::NVLL_NONE, true);
+                } catch (...) {
+                    return false;
+                }
+                newState = NvComputer(http, serverInfo);
+                if (newState.legacyUniqueId != computerUuid) {
+                    return false;
+                }
+                if (newState.activeHttpsPort != verifiedHttpsPort) {
+                    qWarning() << "HTTPS serverinfo reported unexpected HttpsPort" << newState.activeHttpsPort
+                               << "while migrating CA-trusted host" << computerName
+                               << "(expected" << verifiedHttpsPort << ")";
+                    return false;
+                }
+            }
+
+            newState.serverId = verified.serverId;
+
+            // Serialize legacy migration under m_Lock (write) so concurrent polling or
+            // PendingAddTask calls cannot create duplicate serverIds or disagree on identity.
+            QWriteLocker lock(&m_ComputerManager->m_Lock);
+            if (m_ComputerManager->m_KnownHosts.value(computerUuid) != m_Computer) {
+                return false;
+            }
+
+            QSharedPointer<NvComputer> owner = m_ComputerManager->findHostByServerIdLocked(verified.serverId);
+            if (owner && owner != m_Computer) {
+                QReadLocker ownerLock(&owner->lock);
+                qWarning() << "Refusing to migrate" << computerName
+                           << "to server ID already owned by" << owner->name;
+                return false;
+            }
+
+            QString currentServerId;
+            QSslCertificate currentServerCert;
+            {
+                QReadLocker computerLock(&m_Computer->lock);
+                currentServerId = m_Computer->serverId;
+                currentServerCert = m_Computer->serverCert;
+            }
+
+            if (!currentServerId.isEmpty() && currentServerId != verified.serverId) {
+                qWarning() << "Host" << computerName << "was already migrated to a different server ID"
+                           << currentServerId << "(expected" << verified.serverId << ")";
+                return false;
+            }
+
+            if (currentServerId.isEmpty() && currentServerCert != serverCert &&
+                !legacyPairedCertMatchesIdentity(currentServerCert, address, verifiedHttpsPort, verified.serverId)) {
+                qWarning() << "Saved legacy certificate for" << computerName
+                           << "changed and no longer matches verified identity at" << address.toString();
+                return false;
+            }
+
+            changed = m_Computer->update(newState);
+            if (currentServerId.isEmpty()) {
+                qInfo() << "Migrated host" << computerName << "to server ID" << verified.serverId;
+            }
+            return true;
+        }
+        else if (isCaTrusted) {
+            if (newState.activeHttpsPort != http.httpsPort()) {
+                qWarning() << "HTTPS serverinfo reported unexpected HttpsPort" << newState.activeHttpsPort
+                           << "for CA-trusted host" << computerName
+                           << "(expected" << http.httpsPort() << ")";
+                return false;
+            }
+
+            if (httpsPort == 0) {
+                // For CA-trusted hosts, verify the CA identity whenever we rediscovered the HTTPS port
+                // (startup, offline->online, or switching addresses). Steady-state polls on the active
+                // address rely on NvHTTP's strict OS CA + hostname verification.
+                VerifiedServerIdentity verified = fetchVerifiedServerIdentity(address, http.httpsPort(), IDENTITY_POLL_TIMEOUT_MS);
+                if (!verified.valid || verified.serverId != serverId) {
+                    qInfo() << "Found unexpected PC" << newState.name << "looking for" << computerName;
+                    return false;
+                }
+            }
+
+            newState.serverId = serverId;
+        }
+        else if (serverCert.isNull()) {
+            // Unpaired self-signed host: prove private-key possession matches our stored SPKI serverId
+            VerifiedServerIdentity verified = fetchVerifiedServerIdentity(address, http.httpsPort(), IDENTITY_POLL_TIMEOUT_MS);
+            if (!verified.valid || verified.serverId != serverId) {
+                qInfo() << "Found unexpected PC" << newState.name << "looking for" << computerName;
+                return false;
+            }
+
+            newState.serverId = serverId;
+        }
+        else {
+            // Paired self-signed host: NvHTTP enforced pinned serverCert over HTTPS (no HTTP fallback on TLS error)
+            newState.serverId = serverId;
         }
 
         changed = m_Computer->update(newState);
@@ -63,7 +308,7 @@ private:
 
     bool updateAppList(QNetworkAccessManager* nam, bool& changed)
     {
-        NvHTTP http(m_Computer, nam);
+        NvHTTP http(m_Computer.data(), nam);
 
         QVector<NvApp> appList;
 
@@ -123,7 +368,11 @@ private:
 
             bool stateChanged = false;
             bool online = false;
-            bool wasOnline = m_Computer->state == NvComputer::CS_ONLINE;
+            bool wasOnline;
+            {
+                QReadLocker lock(&m_Computer->lock);
+                wasOnline = m_Computer->state == NvComputer::CS_ONLINE;
+            }
             for (int i = 0; i < (wasOnline ? TRIES_BEFORE_OFFLINING : 1) && !online; i++) {
                 for (auto& address : m_Computer->uniqueAddresses()) {
                     if (isInterruptionRequested()) {
@@ -132,6 +381,7 @@ private:
 
                     if (tryPollComputer(&nam, address, stateChanged)) {
                         if (!wasOnline) {
+                            QReadLocker lock(&m_Computer->lock);
                             qInfo() << m_Computer->name << "is now online at" << m_Computer->activeAddress.toString();
                         }
                         online = true;
@@ -166,19 +416,25 @@ private:
             }
 
             // Check if we failed after all retry attempts
-            // Note: we don't need to acquire the read lock here,
-            // because we're on the writing thread.
-            if (!online && m_Computer->state != NvComputer::CS_OFFLINE) {
-                qInfo() << m_Computer->name << "is now offline";
-                m_Computer->state = NvComputer::CS_OFFLINE;
-                stateChanged = true;
+            if (!online) {
+                QWriteLocker lock(&m_Computer->lock);
+                if (m_Computer->state != NvComputer::CS_OFFLINE) {
+                    qInfo() << m_Computer->name << "is now offline";
+                    m_Computer->state = NvComputer::CS_OFFLINE;
+                    stateChanged = true;
+                }
             }
 
             // Grab the applist if it's empty or it's been long enough that we need to refresh
             pollsSinceLastAppListFetch++;
-            if (m_Computer->state == NvComputer::CS_ONLINE &&
-                    m_Computer->pairState == NvComputer::PS_PAIRED &&
-                    (m_Computer->appList.isEmpty() || pollsSinceLastAppListFetch >= POLLS_PER_APPLIST_FETCH)) {
+            bool shouldUpdateAppList;
+            {
+                QReadLocker lock(&m_Computer->lock);
+                shouldUpdateAppList = m_Computer->state == NvComputer::CS_ONLINE &&
+                        m_Computer->pairState == NvComputer::PS_PAIRED &&
+                        (m_Computer->appList.isEmpty() || pollsSinceLastAppListFetch >= POLLS_PER_APPLIST_FETCH);
+            }
+            if (shouldUpdateAppList) {
                 // Notify prior to the app list poll since it may take a while, and we don't
                 // want to delay onlining of a machine, especially if we already have a cached list.
                 if (stateChanged) {
@@ -206,10 +462,11 @@ private:
     }
 
 signals:
-   void computerStateChanged(NvComputer* computer);
+   void computerStateChanged(QSharedPointer<NvComputer> computer);
 
 private:
-    NvComputer* m_Computer;
+    ComputerManager* m_ComputerManager;
+    QSharedPointer<NvComputer> m_Computer;
 };
 
 ComputerManager::ComputerManager(StreamingPreferences* prefs)
@@ -217,7 +474,8 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
       m_PollingRef(0),
       m_MdnsBrowser(nullptr),
       m_CompatFetcher(nullptr),
-      m_NeedsDelayedFlush(false)
+      m_NeedsDelayedFlush(false),
+      m_NextPairingAttemptId(0)
 {
     QSettings settings;
 
@@ -234,16 +492,51 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
     bool anyHostMigrated = false;
     for (int i = 0; i < hosts; i++) {
         settings.setArrayIndex(i);
-        NvComputer* computer = new NvComputer(settings);
-        const QString key = computer->storageKey();
-        m_KnownHosts[key] = computer;
-        // NB: this snapshot is taken AFTER the constructor's address migration, so a
-        // migrated host compares equal to it and saveHost() will never write the repair
-        // out. That is why the flag below exists — see NvComputer::migratedOnLoad.
-        m_LastSerializedHosts[key] = *computer;
+        QSharedPointer<NvComputer> computer = QSharedPointer<NvComputer>::create(settings);
+        m_KnownHosts[computer->storageKey()] = computer;
+        // NB: the saved-state snapshot (m_LastSerializedHosts, below) is taken AFTER the
+        // constructor's address migration, so a migrated host compares equal to it and
+        // saveHost() will never write the repair out. That is why this flag exists — see
+        // NvComputer::migratedOnLoad.
         anyHostMigrated |= computer->migratedOnLoad;
     }
     settings.endArray();
+
+    // Collect already-claimed server IDs before migrating any legacy hosts offline,
+    // since legacy UUIDs can sort before already-migrated entries.
+    QSet<QString> claimedServerIds;
+    for (const QSharedPointer<NvComputer>& computer : std::as_const(m_KnownHosts)) {
+        if (!computer->serverId.isEmpty()) {
+            claimedServerIds.insert(computer->serverId);
+        }
+    }
+
+    bool migratedAnyOffline = false;
+    for (const QSharedPointer<NvComputer>& computer : std::as_const(m_KnownHosts)) {
+        if (computer->serverId.isEmpty() && !computer->serverCert.isNull()) {
+            // Eagerly migrate single self-signed pinned certificates offline.
+            // CA-issued certificates and unpaired hosts will be migrated lazily when next online.
+            QByteArray certPem = computer->serverCert.toPem();
+            PSERVER_IDENTITY rawId = nullptr;
+            int idStatus = LiComputeServerIdentityFromCert(certPem.constData(), nullptr, 0, &rawId);
+            QScopedPointer<SERVER_IDENTITY, ServerIdentityDeleter> id(rawId);
+            if (idStatus == LI_SID_OK && id && id->serverId != nullptr) {
+                QString computedId = QString::fromUtf8(id->serverId);
+                if (!claimedServerIds.contains(computedId)) {
+                    computer->serverId = computedId;
+                    claimedServerIds.insert(computedId);
+                    migratedAnyOffline = true;
+                    qInfo() << "Migrated host" << computer->name << "offline to server ID" << computedId;
+                }
+                else {
+                    qWarning() << "Skipping duplicate offline migration for" << computer->name
+                               << "with server ID" << computedId;
+                }
+            }
+        }
+
+        m_LastSerializedHosts[computer->storageKey()] = *computer;
+    }
 
     // Phase Desk: no compatibility list is fetched from the internet. It only listed old
     // GeForce Experience versions, which Moonlight-compatible host applications are not.
@@ -265,8 +558,8 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
             }
         }
         for (const auto& cloneKey : cloneKeys) {
-            NvComputer* clone = m_KnownHosts.value(cloneKey);
-            NvComputer* parent = m_KnownHosts.value(clone->uuid);  // bare uuid = parent
+            QSharedPointer<NvComputer> clone = m_KnownHosts.value(cloneKey);
+            QSharedPointer<NvComputer> parent = m_KnownHosts.value(clone->uuid);  // bare uuid = parent
             if (parent != nullptr && parent != clone) {
                 NvAddress ts = !clone->manualAddress.isNull() ? clone->manualAddress
                                                               : clone->activeAddress;
@@ -276,7 +569,6 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
             }
             m_KnownHosts.remove(cloneKey);
             m_LastSerializedHosts.remove(cloneKey);
-            delete clone;
         }
         if (!cloneKeys.isEmpty()) {
             saveHosts();
@@ -289,7 +581,7 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
     // copies a few lines above and therefore always matches. Same shape as the clone
     // migration directly above, and placed here for the same reason: after the flush thread
     // is running, so the request is not dropped.
-    if (anyHostMigrated) {
+    if (anyHostMigrated || migratedAnyOffline) {
         saveHosts();
     }
 
@@ -322,32 +614,40 @@ ComputerManager::~ComputerManager()
         Q_ASSERT(!m_NeedsDelayedFlush);
     }
 
-    QWriteLocker lock(&m_Lock);
+    QMap<QString, ComputerPollingEntry*> pollEntries;
+    {
+        QWriteLocker lock(&m_Lock);
 
-    // Delete machines that haven't been resolved yet
-    while (!m_PendingResolution.isEmpty()) {
-        MdnsPendingComputer* computer = m_PendingResolution.first();
-        delete computer;
-        m_PendingResolution.removeFirst();
+        // Prevent any new polling threads from starting during teardown
+        m_PollingRef = 0;
+
+        // Delete machines that haven't been resolved yet
+        while (!m_PendingResolution.isEmpty()) {
+            MdnsPendingComputer* computer = m_PendingResolution.first();
+            delete computer;
+            m_PendingResolution.removeFirst();
+        }
+
+        // Delete the browser to stop discovery
+        delete m_MdnsBrowser;
+        m_MdnsBrowser = nullptr;
+
+        // Detach and interrupt polling entries under m_Lock, then release m_Lock
+        // before deleting them (which calls QThread::wait()) so polling threads
+        // that acquire m_Lock cannot deadlock with teardown.
+        pollEntries.swap(m_PollEntries);
+        for (ComputerPollingEntry* entry : std::as_const(pollEntries)) {
+            entry->interrupt();
+        }
+
+        // Release our references to NvComputer objects now so any in-flight
+        // migration bails out promptly once m_Lock is released.
+        m_KnownHosts.clear();
     }
 
-    // Delete the browser to stop discovery
-    delete m_MdnsBrowser;
-    m_MdnsBrowser = nullptr;
-
-    // Interrupt polling
-    for (ComputerPollingEntry* entry : std::as_const(m_PollEntries)) {
-        entry->interrupt();
-    }
-
-    // Delete all polling entries (and associated threads)
-    for (ComputerPollingEntry* entry : std::as_const(m_PollEntries)) {
+    // Delete all polling entries (and wait for associated threads to exit) outside m_Lock
+    for (ComputerPollingEntry* entry : std::as_const(pollEntries)) {
         delete entry;
-    }
-
-    // Destroy all NvComputer objects now that polling is halted
-    for (NvComputer* computer : std::as_const(m_KnownHosts)) {
-        delete computer;
     }
 }
 
@@ -373,11 +673,16 @@ void DelayedFlushThread::run() {
 
             // Update the last serialized hosts map under the delayed flush mutex
             m_ComputerManager->m_LastSerializedHosts.clear();
-            for (const NvComputer* computer : std::as_const(m_ComputerManager->m_KnownHosts)) {
-                // Copy the current state of the NvComputer to allow us to check later if we need
-                // to serialize it again when attribute updates occur.
-                QReadLocker computerLock(&computer->lock);
-                m_ComputerManager->m_LastSerializedHosts[computer->storageKey()] = *computer;
+            {
+                QReadLocker lock(&m_ComputerManager->m_Lock);
+                for (const QSharedPointer<NvComputer>& computer : std::as_const(m_ComputerManager->m_KnownHosts)) {
+                    // Copy the current state of the NvComputer to allow us to check later if we need
+                    // to serialize it again when attribute updates occur.
+                    // storageKey() takes the computer's own lock, so it is read first.
+                    const QString key = computer->storageKey();
+                    QReadLocker computerLock(&computer->lock);
+                    m_ComputerManager->m_LastSerializedHosts[key] = *computer;
+                }
             }
         }
 
@@ -390,7 +695,7 @@ void DelayedFlushThread::run() {
             {
                 QReadLocker lock(&m_ComputerManager->m_Lock);
                 int i = 0;
-                for (const NvComputer* computer : std::as_const(m_ComputerManager->m_KnownHosts)) {
+                for (const QSharedPointer<NvComputer>& computer : std::as_const(m_ComputerManager->m_KnownHosts)) {
                     settings.setArrayIndex(i++);
                     computer->serialize(settings, false);
                 }
@@ -403,7 +708,7 @@ void DelayedFlushThread::run() {
             {
                 QReadLocker lock(&m_ComputerManager->m_Lock);
                 int i = 0;
-                for (const NvComputer* computer : std::as_const(m_ComputerManager->m_KnownHosts)) {
+                for (const QSharedPointer<NvComputer>& computer : std::as_const(m_ComputerManager->m_KnownHosts)) {
                     settings.setArrayIndex(i++);
                     computer->serialize(settings, true);
                 }
@@ -476,7 +781,7 @@ void ComputerManager::startPolling()
     startMdnsLocked();
 
     // Start polling threads for each known host
-    QMapIterator<QString, NvComputer*> i(m_KnownHosts);
+    QMapIterator<QString, QSharedPointer<NvComputer>> i(m_KnownHosts);
     while (i.hasNext()) {
         i.next();
         startPollingComputer(i.value());
@@ -514,7 +819,7 @@ void ComputerManager::startPollingOnly(const QString& uuid)
         return;
     }
     m_PollOnlyUuid = uuid;
-    for (NvComputer* computer : std::as_const(m_KnownHosts)) {
+    for (const QSharedPointer<NvComputer>& computer : std::as_const(m_KnownHosts)) {
         startPollingComputer(computer);
     }
 }
@@ -533,13 +838,13 @@ void ComputerManager::widenPollingLocked()
     }
     m_PollOnlyUuid.clear();
     startMdnsLocked();
-    for (NvComputer* computer : std::as_const(m_KnownHosts)) {
+    for (const QSharedPointer<NvComputer>& computer : std::as_const(m_KnownHosts)) {
         startPollingComputer(computer);
     }
 }
 
 // Must hold m_Lock for write
-void ComputerManager::startPollingComputer(NvComputer* computer)
+void ComputerManager::startPollingComputer(QSharedPointer<NvComputer> computer)
 {
     if (m_PollingRef == 0) {
         return;
@@ -562,12 +867,55 @@ void ComputerManager::startPollingComputer(NvComputer* computer)
     }
 
     if (!pollingEntry->isActive()) {
-        PcMonitorThread* thread = new PcMonitorThread(computer);
+        PcMonitorThread* thread = new PcMonitorThread(this, computer);
         connect(thread, &PcMonitorThread::computerStateChanged,
                 this, &ComputerManager::handleComputerStateChanged);
         pollingEntry->setActiveThread(thread);
         thread->start();
     }
+}
+
+// Must hold m_Lock for read or write
+QSharedPointer<NvComputer> ComputerManager::findHostByServerIdLocked(const QString& serverId) const
+{
+    if (serverId.isEmpty()) {
+        return QSharedPointer<NvComputer>();
+    }
+
+    for (const QSharedPointer<NvComputer>& computer : std::as_const(m_KnownHosts)) {
+        QReadLocker computerLock(&computer->lock);
+        if (computer->serverId == serverId) {
+            return computer;
+        }
+    }
+
+    return QSharedPointer<NvComputer>();
+}
+
+// Must hold m_Lock for read or write
+QSharedPointer<NvComputer> ComputerManager::findMatchingLegacyHostLocked(const QString& legacyUuid,
+                                                                         const NvAddress& address,
+                                                                         uint16_t httpsPort,
+                                                                         const QString& verifiedServerId) const
+{
+    if (legacyUuid.isEmpty()) {
+        return QSharedPointer<NvComputer>();
+    }
+
+    QSharedPointer<NvComputer> candidate = m_KnownHosts.value(legacyUuid);
+    if (!candidate) {
+        return QSharedPointer<NvComputer>();
+    }
+
+    QReadLocker computerLock(&candidate->lock);
+    if (!candidate->serverId.isEmpty()) {
+        return QSharedPointer<NvComputer>();
+    }
+    if (!legacyPairedCertMatchesIdentity(candidate->serverCert, address, httpsPort, verifiedServerId)) {
+        return QSharedPointer<NvComputer>();
+    }
+
+    return candidate;
 }
 
 void ComputerManager::handleMdnsServiceResolved(MdnsPendingComputer* computer,
@@ -579,7 +927,7 @@ void ComputerManager::handleMdnsServiceResolved(MdnsPendingComputer* computer,
     // pointing at a held host are dropped here. The host comes back through Wake.
     {
         QReadLocker lock(&m_Lock);
-        for (NvComputer* known : std::as_const(m_KnownHosts)) {
+        for (const QSharedPointer<NvComputer>& known : std::as_const(m_KnownHosts)) {
             bool held;
             {
                 QReadLocker cLock(&known->lock);
@@ -683,7 +1031,7 @@ void ComputerManager::handleMdnsServiceResolved(MdnsPendingComputer* computer,
     computer->deleteLater();
 }
 
-void ComputerManager::saveHost(NvComputer *computer)
+void ComputerManager::saveHost(QSharedPointer<NvComputer> computer)
 {
     // Keyed by storageKey(), which is what populates the map — `uuid` alone misses for any
     // host carrying an aliasSuffix, and a miss returns a default-constructed NvComputer that
@@ -704,22 +1052,58 @@ void ComputerManager::saveHost(NvComputer *computer)
     }
 }
 
-void ComputerManager::handleComputerStateChanged(NvComputer* computer)
+void ComputerManager::handleComputerStateChanged(QSharedPointer<NvComputer> computer)
 {
-    emit computerStateChanged(computer);
-
-    if (computer->pendingQuit && computer->currentGameId == 0) {
-        computer->pendingQuit = false;
-        emit quitAppCompleted(QVariant());
+    // Ignore stale queued signals for hosts that have already been deleted
+    {
+        QReadLocker lock(&m_Lock);
+        if (m_KnownHosts.value(computer->uuid) != computer) {
+            return;
+        }
     }
+
+    emit computerStateChanged(computer);
 
     // Save updates to this host
     saveHost(computer);
 }
 
-QVector<NvComputer*> ComputerManager::getComputers()
+void ComputerManager::handleQuitAppCompleted(QSharedPointer<NvComputer> computer, QString error)
 {
-    QList<NvComputer*> all;
+    if (error.isEmpty()) {
+        handleComputerStateChanged(computer);
+    }
+
+    emit quitAppCompleted(error.isEmpty() ? QVariant() : error);
+}
+
+void ComputerManager::handlePairingCompleted(QSharedPointer<NvComputer> computer, QString error, quint64 attemptId)
+{
+    // Ignore stale queued signals for hosts that have already been deleted
+    {
+        QReadLocker lock(&m_Lock);
+        if (m_KnownHosts.value(computer->uuid) != computer) {
+            return;
+        }
+    }
+
+    if (error.isEmpty()) {
+        // Persist the newly pinned server certificate for this host
+        saveHost(computer);
+    }
+
+    // Ignore completions from superseded pairing attempts for this host
+    if (m_ActivePairingAttempts.value(computer->uuid) != attemptId) {
+        return;
+    }
+    m_ActivePairingAttempts.remove(computer->uuid);
+
+    emit pairingCompleted(computer, error);
+}
+
+QVector<QSharedPointer<NvComputer>> ComputerManager::getComputers()
+{
+    QList<QSharedPointer<NvComputer>> all;
     {
         QReadLocker lock(&m_Lock);
         all = m_KnownHosts.values();
@@ -728,12 +1112,12 @@ QVector<NvComputer*> ComputerManager::getComputers()
     // Return a sorted host list. Phase Desk: never the computer it runs on, wherever that
     // host came from (an older saved list, an address that later turned out to be ours).
     // Checked after m_Lock is released, so the two locks are never held in this order.
-    QVector<NvComputer*> hosts;
-    for (NvComputer* c : std::as_const(all)) {
+    QVector<QSharedPointer<NvComputer>> hosts;
+    for (const QSharedPointer<NvComputer>& c : std::as_const(all)) {
         QReadLocker cLock(&c->lock);
         if (!c->isThisComputer()) hosts.append(c);
     }
-    std::stable_sort(hosts.begin(), hosts.end(), [](const NvComputer* host1, const NvComputer* host2) {
+    std::stable_sort(hosts.begin(), hosts.end(), [](const QSharedPointer<NvComputer>& host1, const QSharedPointer<NvComputer>& host2) {
         return host1->name.toLower() < host2->name.toLower();
     });
     return hosts;
@@ -742,85 +1126,94 @@ QVector<NvComputer*> ComputerManager::getComputers()
 class DeferredHostDeletionTask : public QRunnable
 {
 public:
-    DeferredHostDeletionTask(ComputerManager* cm, NvComputer* computer)
-        : m_Computer(computer),
-          m_ComputerManager(cm) {}
+    DeferredHostDeletionTask(ComputerPollingEntry* pollingEntry)
+        : m_PollingEntry(pollingEntry) {}
 
     void run()
     {
-        ComputerPollingEntry* pollingEntry;
-        QString orphanedUuid;
-
-        // Only do the minimum amount of work while holding the writer lock.
-        // We must release it before calling saveHosts().
-        {
-            QWriteLocker lock(&m_ComputerManager->m_Lock);
-
-            const QString delKey = m_Computer->storageKey();
-            pollingEntry = m_ComputerManager->m_PollEntries.take(delKey);
-
-            m_ComputerManager->m_KnownHosts.remove(delKey);
-
-            // Streaming profiles and per-game overrides are keyed by UUID, while hosts are
-            // keyed by storage key — so a legacy alias clone shares its uuid with the entry
-            // it was cloned from. Disown those records only once nothing refers to the uuid
-            // any more, or deleting one of a pair would take the survivor's settings with it.
-            const QString uuid = m_Computer->uuid;
-            bool stillReferenced = false;
-            for (NvComputer* other : std::as_const(m_ComputerManager->m_KnownHosts)) {
-                if (other->uuid == uuid) {
-                    stillReferenced = true;
-                    break;
-                }
-            }
-            if (!stillReferenced) {
-                orphanedUuid = uuid;
-            }
-        }
-
-        // Persist the new host list with this computer deleted
-        m_ComputerManager->saveHosts();
-
-        // Delete the polling entry first. This will stop all polling threads too.
-        delete pollingEntry;
-
-        // Delete cached box art
-        BoxArtManager::deleteBoxArt(m_Computer);
-
-        // …and the settings that hung off this host. Box art was already cleaned up here;
-        // profiles and per-game overrides were not, so every host ever deleted left its
-        // settings behind permanently — unreachable, because the only key that could find
-        // them again was the uuid that just went away.
-        if (!orphanedUuid.isEmpty()) {
-            HostProfileManager::get()->forgetHost(orphanedUuid);
-            AppSettingsManager::get()->forgetHost(orphanedUuid);
-            // Play time is keyed by uuid like the two above, so deleting a host takes its
-            // hours with it. The guard that matters is the same one: orphanedUuid is only
-            // set once nothing refers to the uuid any more, so removing a Tailscale clone
-            // and keeping the LAN tile leaves the record where it is.
-            PlaytimeManager::get()->forgetHost(orphanedUuid);
-            // And the codecs its streams found (backend/codectest.h), keyed the same way.
-            CodecTest::forgetHost(orphanedUuid);
-        }
-
-        // Finally, delete the computer itself. This must be done
-        // last because the polling thread might be using it.
-        delete m_Computer;
+        // Wait for all polling threads to stop and clean up the polling entry.
+        delete m_PollingEntry;
     }
 
 private:
-    NvComputer* m_Computer;
-    ComputerManager* m_ComputerManager;
+    ComputerPollingEntry* m_PollingEntry;
 };
 
-void ComputerManager::deleteHost(NvComputer* computer)
+void ComputerManager::deleteHost(QSharedPointer<NvComputer> computer)
 {
+    ComputerPollingEntry* pollingEntry;
+    QString orphanedUuid;
+
+    // Hosts are stored under their storage key. Read before m_Lock is taken: storageKey()
+    // takes the computer's own lock.
+    const QString delKey = computer->storageKey();
+
+    // Remove the host from our maps synchronously so models and background
+    // lookups can no longer observe it while deferred cleanup is running.
+    {
+        QWriteLocker lock(&m_Lock);
+        if (m_KnownHosts.value(delKey) != computer) {
+            return;
+        }
+
+        pollingEntry = m_PollEntries.take(delKey);
+        m_KnownHosts.remove(delKey);
+        computer->markDeleted();
+
+        // Streaming profiles and per-game overrides are keyed by UUID, while hosts are
+        // keyed by storage key — so a legacy alias clone shares its uuid with the entry
+        // it was cloned from. Disown those records only once nothing refers to the uuid
+        // any more, or deleting one of a pair would take the survivor's settings with it.
+        bool stillReferenced = false;
+        for (const QSharedPointer<NvComputer>& other : std::as_const(m_KnownHosts)) {
+            if (other->uuid == computer->uuid) {
+                stillReferenced = true;
+                break;
+            }
+        }
+        if (!stillReferenced) {
+            orphanedUuid = computer->uuid;
+        }
+    }
+
+    // Interrupt polling synchronously so the polling thread stops immediately
+    // even if deferred deletion is delayed or aboutToQuit() fires first.
+    if (pollingEntry != nullptr) {
+        pollingEntry->interrupt();
+    }
+
+    m_ActivePairingAttempts.remove(computer->uuid);
+
+    // Delete cached box art synchronously so a rapid re-add of the same host
+    // cannot race with deferred cache removal.
+    BoxArtManager::deleteBoxArt(computer);
+
+    // Persist the new host list with this computer deleted
+    saveHosts();
+
+    // …and the settings that hung off this host. Box art was already cleaned up here;
+    // profiles and per-game overrides were not, so every host ever deleted left its
+    // settings behind permanently — unreachable, because the only key that could find
+    // them again was the uuid that just went away.
+    if (!orphanedUuid.isEmpty()) {
+        HostProfileManager::get()->forgetHost(orphanedUuid);
+        AppSettingsManager::get()->forgetHost(orphanedUuid);
+        // Play time is keyed by uuid like the two above, so deleting a host takes its
+        // hours with it. The guard that matters is the same one: orphanedUuid is only
+        // set once nothing refers to the uuid any more.
+        PlaytimeManager::get()->forgetHost(orphanedUuid);
+        // And the codecs its streams found (backend/codectest.h), keyed the same way.
+        CodecTest::forgetHost(orphanedUuid);
+    }
+
     // Punt to a worker thread to avoid stalling the
     // UI while waiting for the polling thread to die
-    QThreadPool::globalInstance()->start(new DeferredHostDeletionTask(this, computer));
+    if (pollingEntry != nullptr) {
+        QThreadPool::globalInstance()->start(new DeferredHostDeletionTask(pollingEntry));
+    }
 }
 
-void ComputerManager::renameHost(NvComputer* computer, QString name)
+void ComputerManager::renameHost(QSharedPointer<NvComputer> computer, QString name)
 {
     {
         QWriteLocker lock(&computer->lock);
@@ -833,7 +1226,7 @@ void ComputerManager::renameHost(NvComputer* computer, QString name)
     handleComputerStateChanged(computer);
 }
 
-void ComputerManager::clientSideAttributeUpdated(NvComputer* computer)
+void ComputerManager::clientSideAttributeUpdated(QSharedPointer<NvComputer> computer)
 {
     // Notify the UI of the state change
     handleComputerStateChanged(computer);
@@ -855,61 +1248,78 @@ class PendingPairingTask : public QObject, public QRunnable
     Q_OBJECT
 
 public:
-    PendingPairingTask(ComputerManager* computerManager, NvComputer* computer, QString pin)
-        : m_ComputerManager(computerManager),
-          m_Computer(computer),
-          m_Pin(pin)
+    PendingPairingTask(ComputerManager* computerManager, QSharedPointer<NvComputer> computer, QString pin, quint64 attemptId)
+        : m_Computer(computer),
+          m_Pin(pin),
+          m_AttemptId(attemptId)
     {
         connect(this, &PendingPairingTask::pairingCompleted,
-                computerManager, &ComputerManager::pairingCompleted);
+                computerManager, &ComputerManager::handlePairingCompleted);
     }
 
 signals:
-    void pairingCompleted(NvComputer* computer, QString error);
+    void pairingCompleted(QSharedPointer<NvComputer> computer, QString error, quint64 attemptId);
 
 private:
     void run()
     {
-        NvPairingManager pairingManager(m_Computer);
+        NvPairingManager pairingManager(m_Computer.data());
+
+        QString appVersion;
+        {
+            QReadLocker lock(&m_Computer->lock);
+            appVersion = m_Computer->appVersion;
+        }
 
         try {
-           NvPairingManager::PairState result = pairingManager.pair(m_Computer->appVersion, m_Pin, m_Computer->serverCert);
+           QSslCertificate serverCert;
+           NvPairingManager::PairState result = pairingManager.pair(appVersion, m_Pin, serverCert);
            switch (result)
            {
            case NvPairingManager::PairState::PIN_WRONG:
-               emit pairingCompleted(m_Computer, tr("The PIN from the PC didn't match. Please try again."));
+               emit pairingCompleted(m_Computer, tr("The PIN from the PC didn't match. Please try again."), m_AttemptId);
                break;
            case NvPairingManager::PairState::FAILED:
-               if (m_Computer->currentGameId != 0) {
-                   emit pairingCompleted(m_Computer, tr("A session is still running on that computer. End it, or restart the computer, then try pairing again."));
+           {
+               int currentGameId;
+               {
+                   QReadLocker lock(&m_Computer->lock);
+                   currentGameId = m_Computer->currentGameId;
+               }
+               if (currentGameId != 0) {
+                   emit pairingCompleted(m_Computer, tr("A session is still running on that computer. End it, or restart the computer, then try pairing again."), m_AttemptId);
                }
                else {
-                   emit pairingCompleted(m_Computer, tr("Pairing failed. Please try again."));
+                   emit pairingCompleted(m_Computer, tr("Pairing failed. Please try again."), m_AttemptId);
                }
                break;
+           }
            case NvPairingManager::PairState::ALREADY_IN_PROGRESS:
-               emit pairingCompleted(m_Computer, tr("Another pairing attempt is already in progress."));
+               emit pairingCompleted(m_Computer, tr("Another pairing attempt is already in progress."), m_AttemptId);
                break;
            case NvPairingManager::PairState::PAIRED:
-               // Persist the newly pinned server certificate for this host
-               m_ComputerManager->saveHost(m_Computer);
-
-               emit pairingCompleted(m_Computer, nullptr);
+           {
+               {
+                   QWriteLocker lock(&m_Computer->lock);
+                   m_Computer->serverCert = m_Computer->isCaTrustedIdentity() ? QSslCertificate() : serverCert;
+               }
+               emit pairingCompleted(m_Computer, nullptr, m_AttemptId);
                break;
            }
+           }
         } catch (const GfeHttpResponseException& e) {
-            emit pairingCompleted(m_Computer, tr("The host returned an error: %1").arg(e.toQString()));
+            emit pairingCompleted(m_Computer, tr("The host returned an error: %1").arg(e.toQString()), m_AttemptId);
         } catch (const QtNetworkReplyException& e) {
-            emit pairingCompleted(m_Computer, e.toQString());
+            emit pairingCompleted(m_Computer, e.toQString(), m_AttemptId);
         }
     }
 
-    ComputerManager* m_ComputerManager;
-    NvComputer* m_Computer;
+    QSharedPointer<NvComputer> m_Computer;
     QString m_Pin;
+    quint64 m_AttemptId;
 };
 
-void ComputerManager::pairHost(NvComputer* computer, QString pin)
+void ComputerManager::pairHost(QSharedPointer<NvComputer> computer, QString pin)
 {
     bool self;
     {
@@ -920,10 +1330,12 @@ void ComputerManager::pairHost(NvComputer* computer, QString pin)
         emit pairingCompleted(computer, tr("That's this computer. Phase Desk can't connect to itself."));
         return;
     }
+    quint64 attemptId = ++m_NextPairingAttemptId;
+    m_ActivePairingAttempts[computer->uuid] = attemptId;
 
     // Punt to a worker thread to avoid stalling the
     // UI while waiting for pairing to complete
-    PendingPairingTask* pairing = new PendingPairingTask(this, computer, pin);
+    PendingPairingTask* pairing = new PendingPairingTask(this, computer, pin, attemptId);
     QThreadPool::globalInstance()->start(pairing);
 }
 
@@ -932,58 +1344,58 @@ class PendingQuitTask : public QObject, public QRunnable
     Q_OBJECT
 
 public:
-    PendingQuitTask(ComputerManager* computerManager, NvComputer* computer)
+    PendingQuitTask(ComputerManager* computerManager, QSharedPointer<NvComputer> computer)
         : m_Computer(computer)
     {
-        connect(this, &PendingQuitTask::quitAppFailed,
-                computerManager, &ComputerManager::quitAppCompleted);
+        connect(this, &PendingQuitTask::quitAppCompleted,
+                computerManager, &ComputerManager::handleQuitAppCompleted);
     }
 
 signals:
-    void quitAppFailed(QString error);
+    void quitAppCompleted(QSharedPointer<NvComputer> computer, QString error);
 
 private:
     void run()
     {
-        NvHTTP http(m_Computer);
+        NvHTTP http(m_Computer.data());
 
         try {
-            if (m_Computer->currentGameId != 0) {
-                http.quitApp();
-            }
-        } catch (const GfeHttpResponseException& e) {
+            int currentGameId;
             {
-                QWriteLocker lock(&m_Computer->lock);
-                m_Computer->pendingQuit = false;
+                QReadLocker lock(&m_Computer->lock);
+                currentGameId = m_Computer->currentGameId;
             }
+
+            if (currentGameId != 0) {
+                http.quitApp();
+
+                QWriteLocker lock(&m_Computer->lock);
+                m_Computer->currentGameId = 0;
+            }
+
+            emit quitAppCompleted(m_Computer, QString());
+        } catch (const GfeHttpResponseException& e) {
             if (e.getStatusCode() == 599) {
                 // 599 is quitApp() finding the game still running after the host accepted the
                 // quit. Upstream's text blamed another device for starting it; on 16/10/2026 it
                 // was this PC's own Xbox app game, which the host cannot close (see session.cpp,
                 // the same case at the end of a stream), so the message says only what is known.
-                emit quitAppFailed(tr("The host couldn't end the session, and the app is still running. "
-                                      "Close it on the host."));
+                emit quitAppCompleted(m_Computer, tr("The host couldn't end the session, and the app is still running. "
+                                                     "Close it on the host."));
             }
             else {
-                emit quitAppFailed(e.toQString());
+                emit quitAppCompleted(m_Computer, e.toQString());
             }
         } catch (const QtNetworkReplyException& e) {
-            {
-                QWriteLocker lock(&m_Computer->lock);
-                m_Computer->pendingQuit = false;
-            }
-            emit quitAppFailed(e.toQString());
+            emit quitAppCompleted(m_Computer, e.toQString());
         }
     }
 
-    NvComputer* m_Computer;
+    QSharedPointer<NvComputer> m_Computer;
 };
 
-void ComputerManager::quitRunningApp(NvComputer* computer)
+void ComputerManager::quitRunningApp(QSharedPointer<NvComputer> computer)
 {
-    QWriteLocker lock(&computer->lock);
-    computer->pendingQuit = true;
-
     PendingQuitTask* quit = new PendingQuitTask(this, computer);
     QThreadPool::globalInstance()->start(quit);
 }
@@ -1043,13 +1455,12 @@ class PendingAddTask : public QObject, public QRunnable
     Q_OBJECT
 
 public:
-    PendingAddTask(ComputerManager* computerManager, QString name, NvAddress address, NvAddress mdnsIpv6Address, bool mdns, QString aliasSuffix = QString())
+    PendingAddTask(ComputerManager* computerManager, QString name, NvAddress address, NvAddress mdnsIpv6Address, bool mdns)
         : m_ComputerManager(computerManager),
           m_Name(name),
           m_Address(address),
           m_MdnsIpv6Address(mdnsIpv6Address),
           m_Mdns(mdns),
-          m_AliasSuffix(aliasSuffix),
           m_AboutToQuit(false)
     {
         connect(this, &PendingAddTask::computerAddCompleted,
@@ -1066,7 +1477,7 @@ signals:
     void computerAddCompleted(QVariant success, QVariant detectedPortBlocking);
     void thisComputerRefused();
 
-    void computerStateChanged(NvComputer* computer);
+    void computerStateChanged(QSharedPointer<NvComputer> computer);
 
 private:
     void handleAboutToQuit()
@@ -1141,7 +1552,7 @@ private:
             qInfo() << "Processing new PC at" << m_Address.toString() << "from user";
         }
 
-        // Perform initial serverinfo fetch over HTTP since we don't know which cert to use
+        // Perform initial serverinfo fetch over HTTP to discover HttpsPort and basic metadata
         QString serverInfo = fetchServerInfo(http);
         if (serverInfo.isEmpty() && !m_MdnsIpv6Address.isNull()) {
             // Retry using the global IPv6 address if the IPv4 or link-local IPv6 address fails
@@ -1152,8 +1563,9 @@ private:
             return;
         }
 
-        // Create initial newComputer using HTTP serverinfo with no pinned cert
-        NvComputer* newComputer = new NvComputer(http, serverInfo);
+        // Create initial newComputer using HTTP serverinfo. Its identity is filled in below,
+        // once it has been verified.
+        QSharedPointer<NvComputer> newComputer = QSharedPointer<NvComputer>::create(http, serverInfo);
         if (m_Mdns) {
             // Phase Desk: every address the host announced, so its local one is known even
             // when another network answered first.
@@ -1161,68 +1573,105 @@ private:
                 if (!newComputer->seenAddresses.contains(s)) newComputer->seenAddresses.append(s);
             }
         }
-        http.setTrueUid(!newComputer->isNvidiaServerSoftware);
 
         // Phase Desk: the host answering is this computer itself (found over mDNS, or typed
-        // as a name that resolves here). It is never added.
+        // as a name that resolves here). It is never added. Checked before the identity is
+        // fetched, so this computer is told apart from a host that could not be verified.
         if (newComputer->isThisComputer()) {
             qInfo() << "Not adding" << newComputer->name << ": it is this computer";
-            delete newComputer;
             if (!m_Mdns) emit thisComputerRefused();
             return;
         }
 
-        // Tag this entry as a local clone (e.g. Tailscale dual-tile) if requested.
-        // The uuid stays the real one (Moonlight protocol identity); aliasSuffix is
-        // purely a StreamLight-local namespacing tag used in m_KnownHosts.
-        if (!m_AliasSuffix.isEmpty()) {
-            newComputer->aliasSuffix = m_AliasSuffix;
-            newComputer->isAddressPinned = true;
-            // Pin only the manualAddress; clear any address inferred from serverInfo
-            // so the poller cannot reach the host via the parent tile's LAN endpoint.
-            newComputer->localAddress = NvAddress();
-            newComputer->remoteAddress = NvAddress();
-            newComputer->ipv6Address = NvAddress();
-            newComputer->manualAddress = m_Address;
-            newComputer->activeAddress = m_Address;
-            newComputer->hasCustomName = true; // preserve "<name> (Tailscale)" suffix
+        // Fetch and verify the cryptographic server identity over TLS on HttpsPort
+        uint16_t verifiedHttpsPort = http.httpsPort();
+        Q_ASSERT(verifiedHttpsPort != 0);
+        VerifiedServerIdentity verified = fetchVerifiedServerIdentity(http.address(),
+                                                                      verifiedHttpsPort,
+                                                                      IDENTITY_ADD_TIMEOUT_MS);
+        if (!verified.valid) {
+            qWarning() << "Failed to verify server identity for" << http.address().toString()
+                       << "HTTPS port" << verifiedHttpsPort << "(status" << verified.status << ")";
+            if (!m_Mdns) {
+                unsigned int portTestResult = 0;
+                if (verified.status == LI_SID_CONNECT_FAILED && m_ComputerManager->m_Prefs->detectNetworkBlocking) {
+                    portTestResult = LiTestClientConnectivity("qt.conntest.moonlight-stream.org", 443,
+                                                              ML_PORT_FLAG_TCP_47984 | ML_PORT_FLAG_TCP_47989);
+                }
+                emit computerAddCompleted(false, portTestResult != 0 && portTestResult != ML_TEST_RESULT_INCONCLUSIVE);
+            }
+            return;
         }
 
-        // Check if we have a record of this host UUID to pull the pinned cert.
-        // Cert lookup intentionally uses the raw uuid (NOT storageKey) so a clone
-        // can inherit the parent's server certificate without a second pairing.
-        NvComputer* existingComputer;
+        // The verified identity is what this host is known by
+        newComputer->uuid = verified.serverId;
+        newComputer->serverId = verified.serverId;
+        http.setTrueUid(!newComputer->isNvidiaServerSoftware);
+
+        bool isCaTrusted = NvComputer::isCaTrustedServerId(verified.serverId);
+
+        // Check if we already know this host (or an unmigrated legacy entry for it)
+        bool needsHttpsServerInfo = isCaTrusted;
+        QSslCertificate checkedServerCert;
         {
             QReadLocker lock(&m_ComputerManager->m_Lock);
-            existingComputer = m_ComputerManager->m_KnownHosts.value(newComputer->uuid);
-            if (existingComputer == nullptr && !m_AliasSuffix.isEmpty()) {
-                // Clones are looked up by their alias-qualified key; for cert
-                // sharing, walk the map to find any sibling with the same uuid.
-                for (NvComputer* candidate : std::as_const(m_ComputerManager->m_KnownHosts)) {
-                    if (candidate->uuid == newComputer->uuid) {
-                        existingComputer = candidate;
-                        break;
+            QSharedPointer<NvComputer> existingComputer = m_ComputerManager->findHostByServerIdLocked(verified.serverId);
+            if (!existingComputer) {
+                existingComputer = m_ComputerManager->findMatchingLegacyHostLocked(newComputer->legacyUniqueId,
+                                                                                   http.address(),
+                                                                                   verifiedHttpsPort,
+                                                                                   verified.serverId);
+            }
+
+            if (existingComputer) {
+                if (isCaTrusted) {
+                    http.setPreferHttps(true);
+                    http.setServerCert(QSslCertificate());
+                    needsHttpsServerInfo = true;
+                }
+                else {
+                    QReadLocker computerLock(&existingComputer->lock);
+                    if (!existingComputer->serverCert.isNull()) {
+                        checkedServerCert = existingComputer->serverCert;
+                        http.setPreferHttps(false);
+                        http.setServerCert(checkedServerCert);
+                        needsHttpsServerInfo = true;
                     }
                 }
             }
-            if (existingComputer != nullptr) {
-                http.setServerCert(existingComputer->serverCert);
-                if (!m_AliasSuffix.isEmpty()) {
-                    newComputer->serverCert = existingComputer->serverCert;
-                }
+            else if (isCaTrusted) {
+                http.setPreferHttps(true);
+                http.setServerCert(QSslCertificate());
             }
         }
 
-        // Fetch serverinfo again over HTTPS with the pinned cert
-        if (existingComputer != nullptr) {
+        // Fetch serverinfo again over HTTPS to verify pairing state (and confirm GameStream HTTPS endpoint for CA hosts)
+        if (needsHttpsServerInfo) {
             Q_ASSERT(http.httpsPort() != 0);
             serverInfo = fetchServerInfo(http);
             if (serverInfo.isEmpty()) {
                 return;
             }
 
-            // Update the polled computer with the HTTPS information
             NvComputer httpsComputer(http, serverInfo);
+            if (httpsComputer.legacyUniqueId != newComputer->legacyUniqueId) {
+                qWarning() << "HTTPS serverinfo uniqueid mismatch:" << httpsComputer.legacyUniqueId << "!=" << newComputer->legacyUniqueId;
+                if (!m_Mdns) {
+                    emit computerAddCompleted(false, false);
+                }
+                return;
+            }
+            if (isCaTrusted && httpsComputer.activeHttpsPort != verifiedHttpsPort) {
+                qWarning() << "HTTPS serverinfo reported unexpected HttpsPort" << httpsComputer.activeHttpsPort
+                           << "for CA-trusted host" << http.address().toString()
+                           << "(expected" << verifiedHttpsPort << ")";
+                if (!m_Mdns) {
+                    emit computerAddCompleted(false, false);
+                }
+                return;
+            }
+            httpsComputer.uuid = verified.serverId;
+            httpsComputer.serverId = verified.serverId;
             newComputer->update(httpsComputer);
         }
 
@@ -1232,7 +1681,7 @@ private:
             // If we reached it via the IPv6 address after the local address failed,
             // don't store the non-working local address.
             //
-            // ⚠️ Same classification the serverinfo constructor applies to LocalIP
+            // Phase Desk: the same classification the serverinfo constructor applies to LocalIP
             // (nvcomputer.cpp): a Tailscale-range address goes to the Tailscale slot, never
             // the LAN one, and loopback identifies no host at all. Without it an mDNS answer
             // from the 100.x interface became localAddress while also being tailscaleAddress,
@@ -1249,19 +1698,8 @@ private:
                 }
             }
 
-            // Get the WAN IP address using STUN if we're on mDNS over IPv4
-            if (QHostAddress(newComputer->localAddress.address()).protocol() == QAbstractSocket::IPv4Protocol) {
-                quint32 addr;
-                // Phase Desk: no STUN lookup of the internet address. It is never used, and the
-                // lookup contacted a server on the internet every time a computer was found.
-                int err = -1; Q_UNUSED(addr)
-                if (err == 0) {
-                    newComputer->setRemoteAddress(QHostAddress(qFromBigEndian(addr)));
-                }
-                else {
-                    Q_UNUSED(err)
-                }
-            }
+            // Phase Desk: no STUN lookup of the internet address. It is never used, and the
+            // lookup contacted a server on the internet every time a computer was found.
 
             if (!m_MdnsIpv6Address.isNull()) {
                 Q_ASSERT(QHostAddress(m_MdnsIpv6Address.address()).protocol() == QAbstractSocket::IPv6Protocol);
@@ -1272,71 +1710,86 @@ private:
             newComputer->manualAddress = m_Address;
         }
 
-        QHostAddress hostAddress(m_Address.address());
-        bool addressIsSiteLocalV4 =
-                hostAddress.isInSubnet(QHostAddress("10.0.0.0"), 8) ||
-                hostAddress.isInSubnet(QHostAddress("172.16.0.0"), 12) ||
-                hostAddress.isInSubnet(QHostAddress("192.168.0.0"), 16);
+        while (true) {
+            QSslCertificate certToVerify;
 
-        {
-            // Use the alias-qualified storage key so a Tailscale clone and its
-            // parent (same uuid, different aliasSuffix) bind to distinct entries.
-            const QString lookupKey = newComputer->storageKey();
-
-            // Check if this PC already exists using opportunistic read lock
+            // Check if this PC already exists using opportunistic read lock.
+            // Only an already-migrated match (found by serverId) can be updated under
+            // a read lock; both inserting a new host and migrating an unmigrated legacy
+            // host require the write lock on m_Lock to serialize serverId ownership.
             m_ComputerManager->m_Lock.lockForRead();
-            NvComputer* existingComputer = m_ComputerManager->m_KnownHosts.value(lookupKey);
+            QSharedPointer<NvComputer> existingComputer = m_ComputerManager->findHostByServerIdLocked(verified.serverId);
 
-            // If it doesn't already exist, convert to a write lock in preparation for updating.
+            // If it doesn't already exist under verified.serverId, convert to a write lock
+            // in preparation for either migrating a legacy entry or inserting a new host.
             //
-            // NB: ComputerManager's lock protects the host map itself, not the elements inside.
-            // Those are protected by their individual locks. Since we only mutate the map itself
-            // when the PC doesn't exist, we need the lock in write-mode for that case only.
-            if (existingComputer == nullptr) {
+            // NB: ComputerManager's lock protects the host map and serverId ownership transitions.
+            // Individual host fields are protected by their own locks.
+            if (!existingComputer) {
                 m_ComputerManager->m_Lock.unlock();
                 m_ComputerManager->m_Lock.lockForWrite();
 
                 // Since we had to unlock to lock for write, someone could have raced and added
-                // this PC before us. We have to check again whether it already exists.
-                existingComputer = m_ComputerManager->m_KnownHosts.value(lookupKey);
+                // or migrated this PC before us. Check by serverId first, then legacy match.
+                existingComputer = m_ComputerManager->findHostByServerIdLocked(verified.serverId);
+                if (!existingComputer) {
+                    existingComputer = m_ComputerManager->findMatchingLegacyHostLocked(newComputer->legacyUniqueId,
+                                                                                       http.address(),
+                                                                                       verifiedHttpsPort,
+                                                                                       verified.serverId);
+                }
             }
 
-            if (existingComputer != nullptr) {
-                // Fold it into the existing PC
-                bool changed = existingComputer->update(*newComputer);
-                delete newComputer;
+            if (existingComputer) {
+                if (!isCaTrusted) {
+                    QReadLocker computerLock(&existingComputer->lock);
+                    if (!existingComputer->serverCert.isNull() && existingComputer->serverCert != checkedServerCert) {
+                        // Host acquired a pinned cert after our initial check; verify over HTTPS
+                        // before merging so we don't overwrite pairState with HTTP-only state.
+                        certToVerify = existingComputer->serverCert;
+                    }
+                }
 
-                // Drop the lock before notifying
+                if (certToVerify.isNull()) {
+                    // Fold it into the existing PC
+                    bool changed = existingComputer->update(*newComputer);
+
+                    // Drop the lock before notifying
+                    m_ComputerManager->m_Lock.unlock();
+
+                    // For non-mDNS clients, let them know it succeeded
+                    if (!m_Mdns) {
+                        emit computerAddCompleted(true, false);
+                    }
+
+                    // Tell our client if something changed
+                    if (changed) {
+                        {
+                            QReadLocker computerLock(&existingComputer->lock);
+                            qInfo() << existingComputer->name << "is now at" << existingComputer->activeAddress.toString();
+                        }
+                        emit computerStateChanged(existingComputer);
+                    }
+                    break;
+                }
+
+                // Drop the lock before performing HTTPS re-verification
                 m_ComputerManager->m_Lock.unlock();
-
-                // For non-mDNS clients, let them know it succeeded
-                if (!m_Mdns) {
-                    emit computerAddCompleted(true, false);
-                }
-
-                // Tell our client if something changed
-                if (changed) {
-                    qInfo() << existingComputer->name << "is now at" << existingComputer->activeAddress.toString();
-                    emit computerStateChanged(existingComputer);
-                }
             }
             else {
                 // Diagnostic: every host that enters the list, with the identity it entered
-                // under. Two entries can only mean two different storage keys, so this says
-                // in one line whether a duplicate is two uuids, an empty uuid, or an alias
-                // suffix nobody should still be setting — which is not answerable from the
-                // screen, and was not answerable from the stored config either.
-                qInfo().nospace() << "[host-add] key=" << lookupKey
+                // under. Two entries for one computer can only mean two different identities,
+                // which is not answerable from the screen.
+                qInfo().nospace() << "[host-add] id=" << newComputer->uuid
                                   << " name=" << newComputer->name
-                                  << " uuid=" << newComputer->uuid
-                                  << " alias=" << newComputer->aliasSuffix
+                                  << " host-reported-id=" << newComputer->legacyUniqueId
                                   << " via=" << m_Address.toString()
                                   << (m_Mdns ? " [mdns]" : " [manual]")
                                   << " local=" << newComputer->localAddress.toString()
                                   << " tailscale=" << newComputer->tailscaleAddress.toString();
 
                 // Store this in our active sets
-                m_ComputerManager->m_KnownHosts[lookupKey] = newComputer;
+                m_ComputerManager->m_KnownHosts[newComputer->uuid] = newComputer;
 
                 // Start polling if enabled (write lock required)
                 m_ComputerManager->startPollingComputer(newComputer);
@@ -1344,18 +1797,7 @@ private:
                 // Drop the lock before notifying
                 m_ComputerManager->m_Lock.unlock();
 
-                // If this wasn't added via mDNS but it is a RFC 1918 IPv4 address and not a VPN,
-                // go ahead and do the STUN request now to populate an external address.
-                if (!m_Mdns && addressIsSiteLocalV4 && newComputer->getActiveAddressReachability() != NvComputer::RI_VPN) {
-                    quint32 addr;
-                    int err = -1; Q_UNUSED(addr)   // Phase Desk: no STUN lookup (see above)
-                    if (err == 0) {
-                        newComputer->setRemoteAddress(QHostAddress(qFromBigEndian(addr)));
-                    }
-                    else {
-                        Q_UNUSED(err)
-                    }
-                }
+                // Phase Desk: no STUN lookup of the internet address here either (see above).
 
                 // For non-mDNS clients, let them know it succeeded
                 if (!m_Mdns) {
@@ -1364,7 +1806,28 @@ private:
 
                 // Tell our client about this new PC
                 emit computerStateChanged(newComputer);
+                break;
             }
+
+            checkedServerCert = certToVerify;
+            http.setPreferHttps(false);
+            http.setServerCert(checkedServerCert);
+            serverInfo = fetchServerInfo(http);
+            if (serverInfo.isEmpty()) {
+                return;
+            }
+
+            NvComputer httpsComputer(http, serverInfo);
+            if (httpsComputer.legacyUniqueId != newComputer->legacyUniqueId) {
+                qWarning() << "HTTPS serverinfo uniqueid mismatch:" << httpsComputer.legacyUniqueId << "!=" << newComputer->legacyUniqueId;
+                if (!m_Mdns) {
+                    emit computerAddCompleted(false, false);
+                }
+                return;
+            }
+            httpsComputer.uuid = verified.serverId;
+            httpsComputer.serverId = verified.serverId;
+            newComputer->update(httpsComputer);
         }
     }
 
@@ -1373,15 +1836,14 @@ private:
     NvAddress m_Address;
     NvAddress m_MdnsIpv6Address;
     bool m_Mdns;
-    QString m_AliasSuffix;
     bool m_AboutToQuit;
 };
 
-void ComputerManager::addNewHost(NvAddress address, bool mdns, QString name, NvAddress mdnsIpv6Address, QString aliasSuffix)
+void ComputerManager::addNewHost(NvAddress address, bool mdns, QString name, NvAddress mdnsIpv6Address)
 {
     // Punt to a worker thread to avoid stalling the
     // UI while waiting for serverinfo query to complete
-    PendingAddTask* addTask = new PendingAddTask(this, name, address, mdnsIpv6Address, mdns, aliasSuffix);
+    PendingAddTask* addTask = new PendingAddTask(this, name, address, mdnsIpv6Address, mdns);
     QThreadPool::globalInstance()->start(addTask);
 }
 
@@ -1391,7 +1853,7 @@ bool ComputerManager::setTailscaleAddress(QString uuid, QString tailscaleIp)
         return false;
     }
 
-    NvComputer* computer = nullptr;
+    QSharedPointer<NvComputer> computer;
     {
         QReadLocker lock(&m_Lock);
         // Primary tiles are keyed by the bare uuid (aliasSuffix empty).
@@ -1426,7 +1888,7 @@ bool ComputerManager::setStageBackground(QString uuid, QString imagePath, bool l
         return false;
     }
 
-    NvComputer* computer = nullptr;
+    QSharedPointer<NvComputer> computer;
     {
         QReadLocker lock(&m_Lock);
         computer = m_KnownHosts.value(uuid);
@@ -1457,7 +1919,7 @@ bool ComputerManager::setStageOpacity(QString uuid, int percent)
         return false;
     }
 
-    NvComputer* computer = nullptr;
+    QSharedPointer<NvComputer> computer;
     {
         QReadLocker lock(&m_Lock);
         computer = m_KnownHosts.value(uuid);
@@ -1482,7 +1944,7 @@ bool ComputerManager::setWakeMacAddress(QString uuid, QByteArray mac)
         return false;
     }
 
-    NvComputer* computer = nullptr;
+    QSharedPointer<NvComputer> computer;
     {
         QReadLocker lock(&m_Lock);
         computer = m_KnownHosts.value(uuid);
@@ -1507,7 +1969,7 @@ bool ComputerManager::setHeldAsleep(QString uuid, bool held)
         return false;
     }
 
-    NvComputer* computer = nullptr;
+    QSharedPointer<NvComputer> computer;
     {
         QReadLocker lock(&m_Lock);
         computer = m_KnownHosts.value(uuid);
@@ -1537,7 +1999,7 @@ QString ComputerManager::codecTestSummary()
     QList<QPair<QString, QString>> hosts;   // name, uuid
     {
         QReadLocker lock(&m_Lock);
-        for (const NvComputer* computer : std::as_const(m_KnownHosts)) {
+        for (const QSharedPointer<NvComputer>& computer : std::as_const(m_KnownHosts)) {
             QReadLocker cLock(&computer->lock);
             const QPair<QString, QString> h(computer->name, computer->uuid);
             // A legacy alias clone shares its uuid with the host it was cloned from.
@@ -1561,7 +2023,14 @@ QString ComputerManager::codecTestSummary()
 
 QString ComputerManager::generatePinString()
 {
-    return QString::asprintf("%04u", QRandomGenerator::system()->bounded(10000));
+    char* pin = LiGeneratePairingPin();
+    if (pin == nullptr) {
+        return {};
+    }
+
+    QString pinStr = QString::fromUtf8(pin);
+    LiFreePairingPin(pin);
+    return pinStr;
 }
 
 #include "computermanager.moc"
@@ -1569,7 +2038,7 @@ QString ComputerManager::generatePinString()
 
 bool ComputerManager::setPreferredAddress(QString uuid, QString address, quint16 port)
 {
-    NvComputer* computer = nullptr;
+    QSharedPointer<NvComputer> computer;
     {
         QReadLocker lock(&m_Lock);
         computer = m_KnownHosts.value(uuid);

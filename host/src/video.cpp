@@ -60,6 +60,9 @@ extern "C" {
 #if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
   #include "platform/linux/cuda.h"
 #endif
+#ifdef SUNSHINE_BUILD_DRM
+  #include "platform/linux/kmsgrab.h"
+#endif
 #ifdef __linux__
   #include "platform/linux/private_display.h"
   #include "platform/linux/rtx_hdr_runtime.h"
@@ -70,6 +73,7 @@ extern "C" {
 #endif
 
 #ifdef _WIN32
+  #include "src/platform/windows/capture_initialization.h"
   #include "src/platform/windows/display.h"
   #include "src/platform/windows/display_helper_integration.h"
   #include "src/platform/windows/display_vram.h"
@@ -83,6 +87,7 @@ extern "C" {
   #include <AMF/core/Debug.h>
   #include <AMF/core/Factory.h>
   #include <AMF/core/Trace.h>
+  #include <display_device/windows/win_api_recovery.h>
 
   // These using-declarations must sit between the AMF headers above and
   // hwcontext_amf.h below, and must stay outside the extern "C" block. hwcontext_amf.h
@@ -115,6 +120,29 @@ namespace video {
   bool allow_encoder_probing() {
     return true;
   }
+
+  // Codec validation needs tentative flags in the encoder-opening code,
+  // including the legacy AMF worker. Keep them private until validation ends.
+  struct encoder_probe_flags_t {
+    encoder_t::codec_flags_t h264, hevc, av1;
+
+    const encoder_t::codec_flags_t &for_codec(const int format) const {
+      switch (format) {
+        case 1:
+          return hevc;
+        case 2:
+          return av1;
+        default:
+          return h264;
+      }
+    }
+
+    void publish(encoder_t &encoder) const {
+      encoder.h264.capabilities.store(h264.to_ulong(), std::memory_order_relaxed);
+      encoder.hevc.capabilities.store(hevc.to_ulong(), std::memory_order_relaxed);
+      encoder.av1.capabilities.store(av1.to_ulong(), std::memory_order_relaxed);
+    }
+  };
 
   namespace {
 #ifdef _WIN32
@@ -505,7 +533,18 @@ namespace video {
       probe_adapter_identity_t adapter_identity;
     };
 
+    struct encoder_selection_t {
+      encoder_t *encoder = nullptr;
+      std::optional<platf::adapter_id_t> adapter;
+      encoder_probe_flags_t flags;
+#ifdef _WIN32
+      encoder_probe_flags_t legacy_amf_flags;
+      bool retry_native_amf = false;
+#endif
+    };
+
     struct EncoderProbeCacheState {
+      encoder_selection_t selection;
       std::mutex mutex;
       std::optional<probe_cache_key_t> cache_key;
       std::optional<probe_cache_key_t> attempted_cache_key;
@@ -541,10 +580,7 @@ namespace video {
         bool av1_passed = false;
         bool av1_hdr_supported = false;
         advertised_encoder_capabilities_t advertised_capabilities;
-        encoder_t *encoder = nullptr;
-        std::bitset<encoder_t::MAX_FLAGS> h264_capabilities;
-        std::bitset<encoder_t::MAX_FLAGS> hevc_capabilities;
-        std::bitset<encoder_t::MAX_FLAGS> av1_capabilities;
+        encoder_selection_t selection;  // the encoder, its adapter and the capabilities this probe found
         int hevc_mode = 0;
         int av1_mode = 0;
         int pyrowave_mode = 0;
@@ -581,6 +617,32 @@ namespace video {
       return state;
     }
 
+    encoder_selection_t current_encoder_selection() {
+      auto &state = encoder_probe_cache_state();
+      std::lock_guard lock(state.mutex);
+      return state.selection;
+    }
+
+    // Phase Desk Host: the selection for a stream that runs on `encoder` instead of the active
+    // one (the software encoder, or another GPU's): that encoder, with the capabilities its own
+    // validation published. No adapter is pinned: the stream's own display decides it.
+    encoder_selection_t selection_for_encoder(const encoder_t &encoder) {
+      encoder_selection_t selection;
+      selection.encoder = const_cast<encoder_t *>(&encoder);
+      selection.flags.h264 = encoder.h264.capability_flags();
+      selection.flags.hevc = encoder.hevc.capability_flags();
+      selection.flags.av1 = encoder.av1.capability_flags();
+      return selection;
+    }
+
+    // Phase Desk Host: whether a stream on `encoder` captures in another memory type than the
+    // active encoder, and so cannot share its capture.
+    bool captures_apart_from_active(const encoder_t *encoder) {
+      const auto *active = current_encoder_selection().encoder;
+      return encoder != nullptr && active != nullptr &&
+             encoder->platform_formats->dev_type != active->platform_formats->dev_type;
+    }
+
 #ifdef _WIN32
     platf::adapter_id_t adapter_id_from_luid(const LUID &luid) {
       return platf::adapter_id_t {
@@ -601,10 +663,39 @@ namespace video {
 
 #endif
 
-    probe_target_t resolve_probe_target(const bool materialize_capture_output = true) {
+    probe_target_t resolve_probe_target(const bool materialize_capture_output = true,
+                                        safe::signal_t *shutdown = nullptr) {
 #ifdef _WIN32
+      std::optional<LUID> pending_virtual_display_adapter_hint;
+      bool pending_virtual_display_adapter_hint_ready_for_verification = false;
+      {
+        auto &state = encoder_probe_cache_state();
+        std::lock_guard<std::mutex> lock(state.mutex);
+        pending_virtual_display_adapter_hint =
+          state.pending_virtual_display_adapter_hint;
+        pending_virtual_display_adapter_hint_ready_for_verification =
+          state.pending_virtual_display_adapter_hint_ready_for_verification;
+      }
+      const bool adapter_is_configured =
+        !config::video.adapter_name.empty() ||
+        !config::video.adapter_pnp_id.empty();
+      // Encoder validation uses synthetic surfaces too: resolving its adapter
+      // must remain observational. Real capture owns display recovery.
+      display_device::DisplayRecoveryBehaviorGuard skip_recovery(display_device::DisplayRecoveryBehavior::Skip);
+      const bool needs_output_identity = materialize_capture_output ||
+                                         (!pending_virtual_display_adapter_hint && !adapter_is_configured);
+      const auto automatic_capture_output = [shutdown](
+                                              const std::optional<platf::adapter_id_t> &required_adapter = std::nullopt
+                                            ) {
+        if (shutdown && shutdown->peek()) {
+          return std::optional<platf::dxgi::capture_output_identity_t> {};
+        }
+        return platf::dxgi::resolve_automatic_capture_output(platf::mem_type_e::dxgi, required_adapter);
+      };
       const auto active_output = config::get_active_output_name();
-      const auto mapped_output = display_device::map_output_name(active_output);
+      const auto mapped_output = needs_output_identity ?
+                                   display_device::map_output_name(active_output) :
+                                   std::string {};
       const bool mapped_output_is_active =
         !mapped_output.empty() && display_device::output_is_active(mapped_output);
       const auto current_wgc_identity = [&]() -> std::optional<platf::dxgi::wgc_adapter_identity_t> {
@@ -624,16 +715,6 @@ namespace video {
         return output_adapter && platf::adapter_luid_equal(*output_adapter.luid, adapter_luid);
       };
 
-      std::optional<LUID> pending_virtual_display_adapter_hint;
-      bool pending_virtual_display_adapter_hint_ready_for_verification = false;
-      {
-        auto &state = encoder_probe_cache_state();
-        std::lock_guard<std::mutex> lock(state.mutex);
-        pending_virtual_display_adapter_hint =
-          state.pending_virtual_display_adapter_hint;
-        pending_virtual_display_adapter_hint_ready_for_verification =
-          state.pending_virtual_display_adapter_hint_ready_for_verification;
-      }
       if (pending_virtual_display_adapter_hint) {
         const auto pending_adapter = adapter_id_from_luid(*pending_virtual_display_adapter_hint);
         // A cache lookup needs only the expected adapter identity. Materializing
@@ -678,10 +759,7 @@ namespace video {
           std::string probe_output;
           if (reuse_observed_output) {
             probe_output = mapped_output;
-          } else if (const auto scoped_output = platf::dxgi::resolve_automatic_capture_output(
-                       platf::mem_type_e::dxgi,
-                       pending_adapter
-                     )) {
+          } else if (const auto scoped_output = automatic_capture_output(pending_adapter)) {
             probe_output = scoped_output->output_name;
           }
           return probe_target_t {
@@ -701,10 +779,7 @@ namespace video {
         // producers replace it with the adapter returned by the initialized
         // probe display before update_probe_cache() is called.
         std::string probe_output;
-        if (const auto scoped_output = platf::dxgi::resolve_automatic_capture_output(
-              platf::mem_type_e::dxgi,
-              pending_adapter
-            )) {
+        if (const auto scoped_output = automatic_capture_output(pending_adapter)) {
           probe_output = scoped_output->output_name;
         }
         return probe_target_t {
@@ -720,9 +795,6 @@ namespace video {
         };
       }
 
-      const bool adapter_is_configured =
-        !config::video.adapter_name.empty() ||
-        !config::video.adapter_pnp_id.empty();
       if (adapter_is_configured) {
         const auto configured_adapter = platf::resolve_adapter(
           config::video.adapter_name,
@@ -747,10 +819,7 @@ namespace video {
             !platf::adapter_luid_equal(*configured_adapter.luid, current_wgc_identity->luid);
           std::string probe_output = preferred_output_matches_adapter ? mapped_output : std::string {};
           if (probe_output.empty()) {
-            if (const auto scoped_output = platf::dxgi::resolve_automatic_capture_output(
-                  platf::mem_type_e::dxgi,
-                  configured_adapter_id
-                )) {
+            if (const auto scoped_output = automatic_capture_output(configured_adapter_id)) {
               probe_output = scoped_output->output_name;
             }
           }
@@ -811,7 +880,7 @@ namespace video {
       // Materialize Automatic using the same ordered, compatibility-tested
       // output enumeration used by normal capture. Passing both values into
       // the probe prevents WGC and DDX from choosing different monitors.
-      const auto automatic_output = platf::dxgi::resolve_automatic_capture_output(platf::mem_type_e::dxgi);
+      const auto automatic_output = automatic_capture_output();
       if (automatic_output) {
         return probe_target_t {
           .display_name = automatic_output->output_name,
@@ -820,6 +889,17 @@ namespace video {
             .identity = adapter_cache_identity(automatic_output->adapter_id),
             .source = "automatic-output-dxgi",
             .resolved = true,
+          },
+        };
+      }
+
+      // With no observed adapter, a preferred render adapter cannot establish
+      // which Automatic capture output would actually have worked.
+      if (shutdown && shutdown->peek()) {
+        return probe_target_t {
+          .adapter_identity = probe_adapter_identity_t {
+            .identity = "unresolved-automatic-adapter=shutdown",
+            .source = "automatic-adapter-unresolved",
           },
         };
       }
@@ -852,6 +932,7 @@ namespace video {
       };
 #else
       (void) materialize_capture_output;
+      (void) shutdown;
       const auto active_output = display_device::map_output_name(config::get_active_output_name());
       return probe_target_t {
         .display_name =
@@ -867,7 +948,8 @@ namespace video {
 #endif
     }
 
-    probe_cache_key_t build_probe_cache_key(const probe_target_t *probe_target = nullptr) {
+    probe_cache_key_t build_probe_cache_key(const probe_target_t *probe_target = nullptr,
+                                           safe::signal_t *shutdown = nullptr) {
       std::ostringstream oss;
       // Keep encoder configuration separate from the exact selected adapter.
       // Output identifiers and the whole-machine GPU inventory are deliberately
@@ -908,14 +990,14 @@ namespace video {
       append_optional("amd_av1_latency", config::video.amd.amd_av1_latency_mode);
       // Quarantine changes encoder selection, so it belongs in the key. Once the
       // gate latches, `amdvce_experimental` can no longer build a session; a cached success
-      // from before the quarantine would keep handing back `chosen_encoder =
+      // from before the quarantine would keep handing back `encoder =
       // &amdvce_experimental` and every later stream would end before its first packet, even
       // though the software encoder would have validated. Re-key so the next
       // probe re-runs and selection can degrade to software as designed.
       oss << "|amf_quarantined=" << (native_amf_lifecycle_gate.is_quarantined() ? 1 : 0);
       const auto adapter_identity = probe_target ?
                                       probe_target->adapter_identity :
-                                      resolve_probe_target(false).adapter_identity;
+                                      resolve_probe_target(false, shutdown).adapter_identity;
       return probe_cache_key_t {
         .encoder_configuration = oss.str(),
         .adapter_identity = adapter_identity.identity,
@@ -963,7 +1045,7 @@ namespace video {
 
     void update_probe_cache(
       const probe_cache_key_t &key,
-      const bool success,
+      encoder_selection_t selection,
       const bool hdr_supported,
       const bool hevc_passed,
       const bool hevc_hdr_supported,
@@ -973,7 +1055,8 @@ namespace video {
     ) {
       auto &state = encoder_probe_cache_state();
       std::lock_guard<std::mutex> lock(state.mutex);
-      if (success) {
+      if (selection.encoder) {
+        state.selection = selection;
         if (!key.adapter_identity_resolved) {
           state.valid = false;
           state.cache_key.reset();
@@ -1324,6 +1407,7 @@ namespace video {
       device = std::move(other.device);
       avcodec_ctx = std::move(other.avcodec_ctx);
       replacements = std::move(other.replacements);
+      submitted_qualifications = std::move(other.submitted_qualifications);
       sps = std::move(other.sps);
       vps = std::move(other.vps);
 
@@ -1421,6 +1505,7 @@ namespace video {
 #endif
 
     std::vector<packet_raw_t::replace_t> replacements;
+    submitted_qualifications_t submitted_qualifications;
 
     cbs::nal_t sps;
     cbs::nal_t vps;
@@ -2008,35 +2093,38 @@ namespace video {
     return display;
   }
 
-  // A protocol video stream is still required for Remote Input, but it must
-  // never open a desktop/WGC/DD capture target. Reuse the synthetic D3D source
-  // and feed black frames at the client cadence.
-  std::shared_ptr<platf::display_t> make_black_display(const config_t &config) {
-    auto display = std::make_shared<synthetic_vram_display_t>(config, std::nullopt);
+#endif
+
+  // Remote Input needs a protocol video stream without opening a desktop capture target.
+  std::shared_ptr<platf::display_t> make_black_display(
+    const config_t &config,
+    [[maybe_unused]] const std::optional<platf::adapter_id_t> &probe_adapter
+  ) {
+#ifdef _WIN32
+    auto display = std::make_shared<synthetic_vram_display_t>(config, probe_adapter);
     if (!display->valid()) return {};
     display->client_frame_rate = std::max(1, config.framerate);
     return display;
-  }
 #elif defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-  std::shared_ptr<platf::display_t> make_black_display(const config_t &config) {
     return ::cuda::make_black_display(config);
-  }
 #elif defined(__APPLE__)
-  std::shared_ptr<platf::display_t> make_black_display(const config_t &config) {
     return platf::black_display(config);
-  }
 #else
-  std::shared_ptr<platf::display_t> make_black_display(const config_t &) {
     return {};
-  }
 #endif
+  }
 
   struct capture_thread_async_ctx_t {
     std::shared_ptr<safe::queue_t<capture_ctx_t>> capture_ctx_queue;
     std::thread capture_thread;
 
     safe::signal_t reinit_event;
-    const encoder_t *encoder_p;
+    encoder_selection_t selection;
+
+    encoder_selection_t session_selection(capture_source_e source) const {
+      return source == capture_source_e::synthetic_black ? selection : current_encoder_selection();
+    }
+
     sync_util::sync_t<std::weak_ptr<platf::display_t>> display_wp;
   };
 
@@ -2903,7 +2991,6 @@ namespace video {
     &software
   };
 
-  static encoder_t *chosen_encoder;
 #ifdef _WIN32
   // A transient native initialization failure during startup probing does not
   // permanently opt later streams out of the preferred implementation.
@@ -2911,6 +2998,13 @@ namespace video {
 #endif
   int active_hevc_mode;
   int active_av1_mode;
+#ifdef __linux__
+  static thread_local const int *capture_probe_hevc_mode = nullptr;
+
+  int hevc_mode_for_capture() {
+    return capture_probe_hevc_mode ? *capture_probe_hevc_mode : active_hevc_mode;
+  }
+#endif
   std::atomic_int active_pyrowave_mode {0};
   bool last_encoder_probe_supported_ref_frames_invalidation = false;
   std::array<bool, 3> last_encoder_probe_supported_yuv444_for_codec = {};
@@ -2930,7 +3024,7 @@ namespace video {
     encoder_probe_status_t encoder_probe_status_for_key(const probe_cache_key_t &key, const bool allow_saved = false) {
       auto &state = encoder_probe_cache_state();
       std::lock_guard<std::mutex> lock(state.mutex);
-      const bool successful = state.valid && state.cache_key && *state.cache_key == key;
+      const bool successful = key.adapter_identity_resolved && state.valid && state.cache_key && *state.cache_key == key;
       if (!successful && allow_saved) {
         if (const auto *saved = state.find_saved(key)) {
           return encoder_probe_status_t {
@@ -3012,6 +3106,8 @@ namespace video {
   }
 #endif
 
+  static std::optional<int> probe_encoders_impl(safe::signal_t *shutdown);
+
   advertised_encoder_capabilities_t advertised_encoder_capabilities(
     const bool probe_before_negative,
     bool *probe_complete
@@ -3025,31 +3121,27 @@ namespace video {
     std::string *adapter_identity
   ) {
     // Describing an adapter: an earlier probe of it is as good as the active one.
-    auto current_key = build_probe_cache_key();
+    const auto shutdown = mail::process_shutdown_event();
+    auto current_key = build_probe_cache_key(nullptr, shutdown.get());
     auto probe_status = encoder_probe_status_for_key(current_key, true);
-    const auto refresh_probe_status = [&]() {
-      current_key = build_probe_cache_key();
-      probe_status = encoder_probe_status_for_key(current_key, true);
-    };
 
-    if (probe_before_negative && !probe_status.successful && !probe_status.attempted) {
-      BOOST_LOG(info) << "Encoder capabilities are unprobed for the current adapter identity; probing encoders now.";
-      if (probe_encoders()) {
-        BOOST_LOG(warning) << "Encoder probe failed before HTTP capability advertisement; reporting current encoder capabilities.";
-      }
-      refresh_probe_status();
-    } else if (probe_before_negative && !probe_status.successful && probe_status.attempted) {
+    if (probe_before_negative && !probe_status.successful && !(shutdown && shutdown->peek())) {
       const auto now = std::chrono::steady_clock::now();
       const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
       const auto last_ns = last_negative_hdr_advertisement_probe_ns.load(std::memory_order_acquire);
       const auto retry_interval = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::seconds(10)).count();
-      if (last_ns <= 0 || now_ns - last_ns >= retry_interval) {
-        last_negative_hdr_advertisement_probe_ns.store(now_ns, std::memory_order_release);
-        BOOST_LOG(info) << "Encoder capabilities lack a successful probe for the current adapter identity; re-probing before advertisement.";
-        if (probe_encoders()) {
-          BOOST_LOG(warning) << "Encoder re-probe failed before HTTP capability advertisement; reporting current encoder capabilities.";
+      if (!probe_status.attempted || last_ns <= 0 || now_ns - last_ns >= retry_interval) {
+        const auto result = probe_encoders_impl(shutdown.get());
+        if (result) {
+          if (probe_status.attempted) {
+            last_negative_hdr_advertisement_probe_ns.store(now_ns, std::memory_order_release);
+          }
+          if (*result != 0) {
+            BOOST_LOG(warning) << "Encoder probe failed before HTTP capability advertisement; reporting current encoder capabilities.";
+          }
         }
-        refresh_probe_status();
+        current_key = build_probe_cache_key(nullptr, shutdown.get());
+        probe_status = encoder_probe_status_for_key(current_key);
       }
     }
 
@@ -3126,38 +3218,62 @@ namespace video {
    * @param display_names The list of display names to repopulate.
    * @param current_display_index The current display index or -1 if not yet known.
    */
-  void refresh_displays(
+  bool refresh_displays(
     platf::mem_type_e dev_type,
     std::vector<std::string> &display_names,
     int &current_display_index,
-    std::string &preferred_display_name,
-    const std::optional<std::string> &required_output = std::nullopt,
-    const bool require_exact_output = false,
-    const bool log_failure = true
+    std::optional<std::string> required_output = std::nullopt,
+    const std::size_t consecutive_failures = 0,
+    [[maybe_unused]] const config_t *capture_config = nullptr,
+    const bool require_exact_output = false
   ) {
-    if (require_exact_output) {
+    const auto runtime_output_override = config::runtime_output_name_override();
+    const bool log_failure = policy::should_log_display_retry(consecutive_failures);
+#ifdef __linux__
+    // Normal game/WebRTC clients share a producer but still own a specific
+    // private connector. Its reservation survives a transient empty DRM list.
+    const auto &target = (require_exact_output || required_output) ? required_output : runtime_output_override;
+    if (target && !target->empty() && platf::linux_private_display::is_reserved_output(*target)) {
+      required_output = target;
+      // Seven failed opens already span five seconds of exponential backoff.
+      // End this producer so normal session teardown can restore the desktop.
+      if (consecutive_failures >= 7) {
+        BOOST_LOG(error) << "Linux capture could not reopen the reserved output [" << *required_output
+                         << "] after " << consecutive_failures << " attempts.";
+        return false;
+      }
+    }
+#endif
+    if (require_exact_output || (required_output && !required_output->empty())) {
       display_names = platf::display_names(dev_type);
       if (!required_output || required_output->empty()) {
         BOOST_LOG(error) << "Remote monitor capture has no assigned output; refusing global display selection.";
         display_names.clear();
         current_display_index = -1;
-        return;
+        return true;
       }
       const auto exact = std::find_if(display_names.begin(), display_names.end(), [&](const auto &candidate) {
         return boost::iequals(candidate, *required_output);
       });
       if (exact == display_names.end()) {
+#ifdef SUNSHINE_BUILD_SESSION_KWIN_CAPTURE
+        if (capture_config && platf::session_kwin_capture::supports(dev_type, *capture_config) &&
+            platf::linux_private_display::session_sdr_frame_published(*required_output, capture_config->framerate)) {
+          display_names = {*required_output};
+          current_display_index = 0;
+          return true;
+        }
+#endif
         // This is a topology-owned target. Do not reuse a previous list or
         // index zero because that can silently capture a physical display.
         display_names.clear();
         current_display_index = -1;
-        return;
+        return true;
       }
       current_display_index = static_cast<int>(std::distance(display_names.begin(), exact));
-      return;
+      return true;
     }
     // It is possible that the output name may be empty even if it wasn't before (device disconnected) or vice-versa
-    const auto runtime_output_override = config::runtime_output_name_override();
     const bool has_runtime_output_override = runtime_output_override.has_value();
     const auto output_name = display_device::map_output_name(config::get_active_output_name());
     std::string current_display_name;
@@ -3195,14 +3311,14 @@ namespace video {
           BOOST_LOG(error) << "No displays were found after reenumeration; retrying with backoff."sv;
         }
         display_names = std::move(old_display_names);
-        return;
+        return true;
       }
 #else
       if (log_failure) {
         BOOST_LOG(error) << "No displays were found after reenumeration; retrying with backoff."sv;
       }
       display_names = std::move(old_display_names);
-      return;
+      return true;
 #endif
     } else if (display_names.empty()) {
       display_names.emplace_back(output_name);
@@ -3215,7 +3331,7 @@ namespace video {
       for (int x = 0; x < display_names.size(); ++x) {
         if (names_match(display_names[x], output_name)) {
           current_display_index = x;
-          return;
+          return true;
         }
       }
 
@@ -3233,7 +3349,7 @@ namespace video {
       for (int x = 0; x < display_names.size(); ++x) {
         if (names_match(display_names[x], current_display_name)) {
           current_display_index = x;
-          return;
+          return true;
         }
       }
 
@@ -3246,7 +3362,7 @@ namespace video {
         for (int x = 0; x < display_names.size(); ++x) {
           if (names_match(display_names[x], output_name)) {
             current_display_index = x;
-            return;
+            return true;
           }
         }
       }
@@ -3254,7 +3370,7 @@ namespace video {
       for (int x = 0; x < display_names.size(); ++x) {
         if (names_match(display_names[x], output_name)) {
           current_display_index = x;
-          return;
+          return true;
         }
       }
     }
@@ -3273,38 +3389,144 @@ namespace video {
       }
     }
 #endif
+    return true;
   }
 
-  void refresh_displays(
-    platf::mem_type_e dev_type,
-    std::vector<std::string> &display_names,
-    int &current_display_index,
-    const std::optional<std::string> &required_output,
-    const bool require_exact_output = false,
-    const bool log_failure = true
-  ) {
-    static std::string empty_preferred_display_name;
-    refresh_displays(
-      dev_type,
-      display_names,
-      current_display_index,
-      empty_preferred_display_name,
-      required_output,
-      require_exact_output,
-      log_failure
-    );
-  }
+  // The normal game keeps its shared capture worker. Only an explicit monitor
+  // switch can replace its reserved connector with a different desktop.
+  struct private_capture_t {
+    private_capture_t(capture_source_e source, std::function<bool()> running):
+        output(source == capture_source_e::active_output ? config::exclusive_private_capture_output() : std::nullopt),
+        running(std::move(running)) {}
 
-  void refresh_displays(platf::mem_type_e dev_type, std::vector<std::string> &display_names, int &current_display_index) {
-    static std::string empty_str = "";
-    refresh_displays(dev_type, display_names, current_display_index, empty_str, std::nullopt);
-  }
+    const std::optional<std::string> output;
+    std::optional<std::string> manual_output;
+    std::function<bool()> running;
+#ifdef SUNSHINE_BUILD_DRM
+    platf::display_switch_source_e manual_source {};
+#endif
+    std::chrono::steady_clock::time_point retry_deadline {};
+
+    std::optional<std::string> select_switch(
+      platf::mem_type_e dev_type, policy::capture_selection_e selection,
+      int requested, const std::vector<std::string> &current_names,
+      std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + 3s
+    ) {
+#ifdef SUNSHINE_BUILD_DRM
+      if (output && requested >= 0) {
+        // F-keys refer to the normal backend's published order. Only an explicit
+        // request may consult it while the game owns a private KMS connector.
+        platf::display_switch_source_e source;
+        const auto names = platf::display_switch_targets(dev_type, source, {deadline, running});
+        auto chosen = policy::select_manual_display_output(selection, requested, names);
+        if (chosen && (chosen->empty() || std::ranges::count(names, *chosen) != 1)) return std::nullopt;
+        if (chosen) {
+          manual_source = source;
+          if (*chosen == *output || (source != platf::display_switch_source_e::kms && *chosen == output->substr(output->find(':') + 1))) {
+            manual_output.reset();
+          } else {
+            manual_output = chosen;
+          }
+        }
+        return chosen;
+      }
+#endif
+      return policy::select_manual_display_output(selection, requested, current_names);
+    }
+
+    std::shared_ptr<platf::display_t> open(
+      platf::mem_type_e dev_type, const config_t &config,
+      std::vector<std::string> &names, int &index,
+      safe::event_t<int> &switch_event, std::uint64_t &generation, std::size_t failures
+    ) {
+#ifdef SUNSHINE_BUILD_DRM
+      if (failures == 0) retry_deadline = std::chrono::steady_clock::now() + 3s;
+      const platf::capture_deadline_t limits {retry_deadline, running};
+      if (!limits.active()) return nullptr;
+      names = platf::kms_capture_targets(dev_type, limits);
+      if (auto requested = switch_event.view_if_newer(generation)) {
+        select_switch(dev_type, policy::capture_selection_e::exclusive_private, *requested, names, retry_deadline);
+      }
+      bool open_with_kms = true;
+      std::optional<int> selected;
+      if (manual_output) {
+        if (manual_source == platf::display_switch_source_e::kms) {
+          selected = policy::resolve_display_output(*manual_output, names);
+        } else {
+          platf::display_switch_source_e source;
+          auto public_names = platf::display_switch_targets(dev_type, source, limits);
+          if (source == manual_source && std::ranges::count(public_names, *manual_output) == 1) {
+            selected = policy::resolve_display_output(*manual_output, public_names);
+          }
+          if (selected) {
+            open_with_kms = false;
+            names = std::move(public_names);
+          }
+        }
+        if (!selected) manual_output.reset();
+      }
+      std::shared_ptr<platf::display_t> display;
+      if (selected && limits.active()) {
+        index = *selected;
+        if (open_with_kms) {
+          display = platf::kms_display(dev_type, names[index], config, limits);
+        } else {
+          const auto open_name = manual_source == platf::display_switch_source_e::indexed ? std::to_string(index) : names[index];
+          display = platf::display(dev_type, open_name, config);
+          // Compositor backends may successfully open their first output after a hotplug.
+          if (display && display->captured_connector != *manual_output) display.reset();
+        }
+        if (!display) {
+          BOOST_LOG(warning) << "Cannot open selected monitor '" << names[index] << "'. Returning to private display '" << *output << "'.";
+          manual_output.reset();
+          if (!open_with_kms) names = platf::kms_capture_targets(dev_type, limits);
+        }
+      }
+      if (!display && limits.active()) {
+        index = policy::resolve_display_output(*output, names).value_or(-1);
+        if (index >= 0) display = platf::kms_display(dev_type, names[index], config, limits);
+#ifdef SUNSHINE_BUILD_SESSION_KWIN_CAPTURE
+        if (!display && limits.active()) {
+          display = platf::session_kwin_capture::open(dev_type, *output, config);
+          if (display && index < 0) {
+            names.push_back(*output);
+            index = static_cast<int>(names.size() - 1);
+          }
+        }
+#endif
+      }
+      if (!limits.active()) return nullptr;
+      if (display) {
+        display->recovery_capture_instance = capture_recovery::observations().begin_capture();
+        BOOST_LOG(info) << "Capture worker opened output '" << names[index] << "' for private display '" << *output << "'.";
+      }
+      return display;
+#else
+      return nullptr;
+#endif
+    }
+
+    bool wait_for_retry(std::size_t &failures) {
+      const auto now = std::chrono::steady_clock::now();
+      if (failures == 0) {
+        BOOST_LOG(warning) << "Waiting for capture of private display '" << *output << "'.";
+      }
+      if (!running()) return false;
+      if (now >= retry_deadline) {
+        BOOST_LOG(error) << "Cannot capture private display '" << *output << "'. Ending capture after waiting for its connector.";
+        return false;
+      }
+      std::this_thread::sleep_until(std::min(retry_deadline, now + policy::display_retry_delay(failures++)));
+      return true;
+    }
+  };
 
   void captureThread(
     std::shared_ptr<safe::queue_t<capture_ctx_t>> capture_ctx_queue,
     sync_util::sync_t<std::weak_ptr<platf::display_t>> &display_wp,
     safe::signal_t &reinit_event,
-    const encoder_t &encoder
+    const encoder_t &encoder,
+    const std::optional<platf::adapter_id_t> &probe_adapter
   ) {
     std::vector<capture_ctx_t> capture_ctxs;
 
@@ -3330,7 +3552,12 @@ namespace video {
       return;
     }
     capture_ctxs.emplace_back(std::move(*initial_capture_ctx));
+    private_capture_t private_capture {capture_ctxs.front().config.capture_source, [&] {
+      return capture_ctx_queue->running() && (capture_ctx_queue->peek() ||
+        std::ranges::any_of(capture_ctxs, [](const auto &ctx) { return ctx.images->running(); }));
+    }};
     const auto manual_switch_selection =
+      private_capture.output ? policy::capture_selection_e::exclusive_private :
       capture_ctxs.front().config.capture_source == capture_source_e::active_output ?
         video::policy::capture_selection_e::process_preferred :
         video::policy::capture_selection_e::exact_output;
@@ -3364,17 +3591,23 @@ namespace video {
       producer_config = *demand;
       const auto &capture_config = producer_config;
       if (capture_config.capture_source == capture_source_e::synthetic_black) {
-        disp = make_black_display(capture_config);
+        disp = make_black_display(capture_config, probe_adapter);
         if (disp) break;
         BOOST_LOG(error) << "Synthetic black capture is unavailable for the selected encoder backend.";
         return;
       }
 
       if (capture_config.capture_target_valid && !capture_config.capture_target_valid()) return;
+      if (private_capture.output) {
+        disp = private_capture.open(encoder.platform_formats->dev_type, capture_config, display_names, display_p,
+                                    *switch_display_event, switch_display_generation, display_retry_failures);
+        if (disp || !private_capture.wait_for_retry(display_retry_failures)) break;
+        continue;
+      }
       const auto exact_output = capture_config.capture_source == capture_source_e::exact_output;
       const auto required_output = exact_output ? capture_config.capture_output : std::nullopt;
       const bool log_display_retry = policy::should_log_display_retry(display_retry_failures);
-      refresh_displays(encoder.platform_formats->dev_type, display_names, display_p, required_output, exact_output, log_display_retry);
+      if (!refresh_displays(encoder.platform_formats->dev_type, display_names, display_p, required_output, display_retry_failures, &capture_config, exact_output)) return;
 
       const bool allow_process_display_preference = video::policy::may_apply_process_display_preference(
         capture_config.capture_source == capture_source_e::active_output ?
@@ -3563,6 +3796,7 @@ namespace video {
           img_out->frame_timestamp.reset();
           img_out->host_processing_timestamp.reset();
           img_out->capture_pacing_timestamp.reset();
+          img_out->capture_qualification.reset();
           return true;
         } else {
           if (!wait_start) {
@@ -3639,10 +3873,8 @@ namespace video {
         }
 
         if (auto requested = switch_display_event->view_if_newer(switch_display_generation)) {
-          pending_switch_output = video::policy::select_manual_display_output(
-            manual_switch_selection,
-            *requested,
-            display_names
+          pending_switch_output = private_capture.select_switch(
+            encoder.platform_formats->dev_type, manual_switch_selection, *requested, display_names
           );
           if (*requested < 0 || pending_switch_output) {
             artificial_reinit = true;
@@ -3775,11 +4007,32 @@ namespace video {
               // only support a single display session per device/application.
               disp.reset();
 
+              if (producer_config.capture_source == capture_source_e::synthetic_black) {
+                disp = make_black_display(producer_config, probe_adapter);
+                break;
+              }
+
               // Refresh display names since a display removal might have caused the reinitialization
               if (capture_ctxs.front().config.capture_target_valid && !capture_ctxs.front().config.capture_target_valid()) return;
+              if (private_capture.output) {
+                disp = private_capture.open(encoder.platform_formats->dev_type, producer_config, display_names, display_p,
+                                            *switch_display_event, switch_display_generation, display_retry_failures);
+                if (disp) {
+                  proc::proc.display_name = display_names[display_p];
+                  break;
+                }
+                if (!private_capture.wait_for_retry(display_retry_failures)) break;
+                continue;
+              }
               const auto exact_output = capture_ctxs.front().config.capture_source == capture_source_e::exact_output;
               const auto required_output = exact_output ? capture_ctxs.front().config.capture_output : std::nullopt;
-              refresh_displays(encoder.platform_formats->dev_type, display_names, display_p, proc::proc.display_name, required_output, exact_output, policy::should_log_display_retry(display_retry_failures));
+              if (!refresh_displays(
+                encoder.platform_formats->dev_type,
+                display_names,
+                display_p,
+                required_output,
+                display_retry_failures, &producer_config, exact_output
+              )) return;
 
               const bool allow_process_display_preference = video::policy::may_apply_process_display_preference(
                 capture_ctxs.front().config.capture_source == capture_source_e::active_output ?
@@ -3848,6 +4101,7 @@ namespace video {
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp,
     std::optional<std::chrono::steady_clock::time_point> capture_timestamp,
     std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp,
+    const frame_qualification_t &qualification = {},
     const bool drain = false
   ) {
     auto &frame = session.device->frame;
@@ -3903,7 +4157,10 @@ namespace video {
       packet->replacements = &session.replacements;
       packet->channel_data = channel_data;
       packet->packet_enqueue_timestamp = std::chrono::steady_clock::now();
+      const auto packet_pts = packet->frame_index();
+      const bool has_payload = packet->data_size() != 0;
       packets->raise(std::move(packet));
+      session.submitted_qualifications.emitted(packet_pts, has_payload);
     };
 
 #ifdef _WIN32
@@ -3912,6 +4169,7 @@ namespace video {
         return 0;  // each frame was collected as it was encoded
       }
       const bool keyframe = frame->pict_type == AV_PICTURE_TYPE_I || (frame->flags & AV_FRAME_FLAG_KEY);
+      session.submitted_qualifications.submitted(frame_nr, qualification);
       std::vector<platf::mf::encoded_frame_t> encoded;
       if (!session.mf_encoder->encode(reinterpret_cast<ID3D11Texture2D *>(frame->data[0]), static_cast<unsigned>(reinterpret_cast<intptr_t>(frame->data[1])), frame_nr, keyframe, encoded)) {
         return -1;
@@ -3942,6 +4200,8 @@ namespace video {
       return -1;
     }
 
+    session.submitted_qualifications.submitted(frame_nr, qualification);
+
     while (ret >= 0) {
       auto packet = std::make_unique<packet_raw_avcodec>();
       auto av_packet = packet.get()->av_packet;
@@ -3966,7 +4226,8 @@ namespace video {
     void *channel_data,
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp,
     std::optional<std::chrono::steady_clock::time_point> capture_timestamp,
-    std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp
+    std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp,
+    const frame_qualification_t &qualification
   ) {
     auto encoded_frame = session.encode_frame(frame_nr);
     if (encoded_frame.data.empty()) {
@@ -3982,6 +4243,7 @@ namespace video {
     packet->host_processing_timestamp = host_processing_timestamp;
     packet->packet_enqueue_timestamp = std::chrono::steady_clock::now();
     packets->raise(std::move(packet));
+    if (qualification && encoded_frame.frame_index == frame_nr) qualification.encoded();
 
     return 0;
   }
@@ -4069,15 +4331,16 @@ namespace video {
     void *channel_data,
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp,
     std::optional<std::chrono::steady_clock::time_point> capture_timestamp,
-    std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp
+    std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp,
+    const frame_qualification_t &qualification = {}
   ) {
     thread_local logging::min_max_avg_periodic_logger<double> encode_duration_logger(debug, "Video encode call duration", "ms");
     const auto encode_start = std::chrono::steady_clock::now();
     int result = -1;
     if (auto avcodec_session = dynamic_cast<avcodec_encode_session_t *>(&session)) {
-      result = encode_avcodec(frame_nr, *avcodec_session, packets, channel_data, frame_timestamp, capture_timestamp, host_processing_timestamp);
+      result = encode_avcodec(frame_nr, *avcodec_session, packets, channel_data, frame_timestamp, capture_timestamp, host_processing_timestamp, qualification);
     } else if (auto nvenc_session = dynamic_cast<nvenc_encode_session_t *>(&session)) {
-      result = encode_nvenc(frame_nr, *nvenc_session, packets, channel_data, frame_timestamp, capture_timestamp, host_processing_timestamp);
+      result = encode_nvenc(frame_nr, *nvenc_session, packets, channel_data, frame_timestamp, capture_timestamp, host_processing_timestamp, qualification);
     } else if (auto amf_session = dynamic_cast<amf_encode_session_t *>(&session)) {
       result = encode_amf(frame_nr, *amf_session, packets, channel_data, frame_timestamp, capture_timestamp, host_processing_timestamp);
     }
@@ -4385,7 +4648,8 @@ namespace video {
     const config_t &config,
     int width,
     int height,
-    std::unique_ptr<platf::avcodec_encode_device_t> encode_device
+    std::unique_ptr<platf::avcodec_encode_device_t> encode_device,
+    const std::optional<encoder_t::codec_flags_t> &probe_flags
   ) {
     auto platform_formats = dynamic_cast<const encoder_platform_formats_avcodec *>(encoder.platform_formats.get());
     if (!platform_formats) {
@@ -4394,18 +4658,19 @@ namespace video {
 
     bool hardware = platform_formats->avcodec_base_dev_type != AV_HWDEVICE_TYPE_NONE;
 
-    auto &video_format = encoder.codec_from_config(config);
-    if (!video_format[encoder_t::PASSED] || (disp && !disp->is_codec_supported(video_format.name, config))) {
+    const auto &video_format = encoder.codec_from_config(config);
+    const auto codec_flags = probe_flags ? *probe_flags : video_format.capability_flags();
+    if (!codec_flags[encoder_t::PASSED] || (disp && !disp->is_codec_supported(video_format.name, config))) {
       BOOST_LOG(error) << encoder.name << ": "sv << video_format.name << " mode not supported"sv;
       return nullptr;
     }
 
-    if (config.dynamicRange && !video_format[encoder_t::DYNAMIC_RANGE]) {
+    if (config.dynamicRange && !codec_flags[encoder_t::DYNAMIC_RANGE]) {
       BOOST_LOG(error) << video_format.name << ": dynamic range not supported"sv;
       return nullptr;
     }
 
-    if (config.chromaSamplingType == 1 && !video_format[encoder_t::YUV444]) {
+    if (config.chromaSamplingType == 1 && !codec_flags[encoder_t::YUV444]) {
       BOOST_LOG(error) << video_format.name << ": YUV 4:4:4 not supported"sv;
       return nullptr;
     }
@@ -4504,7 +4769,7 @@ namespace video {
 
       // Some client decoders have limits on the number of reference frames
       if (config.numRefFrames) {
-        if (video_format[encoder_t::REF_FRAMES_RESTRICT]) {
+        if (codec_flags[encoder_t::REF_FRAMES_RESTRICT]) {
           ctx->refs = config.numRefFrames;
         } else {
           BOOST_LOG(warning) << "Client requested reference frame limit, but encoder doesn't support it!"sv;
@@ -4666,7 +4931,7 @@ namespace video {
         }
       }
 
-      auto bitrate = config.bitrate * 1000;
+      const auto bitrate = std::int64_t(config.bitrate) * 1000;
       ctx->rc_max_rate = bitrate;
       ctx->bit_rate = bitrate;
 
@@ -4682,21 +4947,23 @@ namespace video {
       }
 
       if (!(encoder.flags & NO_RC_BUF_LIMIT)) {
+        std::int64_t buffer_size;
         if (!hardware && (ctx->slices > 1 || config.videoFormat == 1)) {
           // Use a larger rc_buffer_size for software encoding when slices are enabled,
           // because libx264 can severely degrade quality if the buffer is too small.
           // libx265 encounters this issue more frequently, so always scale the
           // buffer by 1.5x for software HEVC encoding.
-          ctx->rc_buffer_size = bitrate / ((config.framerate * 10) / 15);
+          buffer_size = bitrate / std::max(1, (config.framerate * 10) / 15);
         } else {
-          ctx->rc_buffer_size = bitrate / config.framerate;
+          buffer_size = bitrate / std::max(1, config.framerate);
 
 #ifndef __APPLE__
           if (encoder.name == "nvenc" && config::video.nv_legacy.vbv_percentage_increase > 0) {
-            ctx->rc_buffer_size += ctx->rc_buffer_size * config::video.nv_legacy.vbv_percentage_increase / 100;
+            buffer_size += buffer_size * config::video.nv_legacy.vbv_percentage_increase / 100;
           }
 #endif
         }
+        ctx->rc_buffer_size = static_cast<int>(std::min<std::int64_t>(buffer_size, std::numeric_limits<int>::max()));
       }
 
       // Allow the encoding device a final opportunity to set/unset or override any options
@@ -4807,7 +5074,7 @@ namespace video {
       std::move(encode_device_final),
 
       // 0 ==> don't inject, 1 ==> inject for h264, 2 ==> inject for hevc
-      config.videoFormat <= 1 ? (1 - (int) video_format[encoder_t::VUI_PARAMETERS]) * (1 + config.videoFormat) : 0
+      config.videoFormat <= 1 ? (1 - (int) codec_flags[encoder_t::VUI_PARAMETERS]) * (1 + config.videoFormat) : 0
     );
 #ifdef _WIN32
     session->mf_encoder = std::move(native_mf_encoder);
@@ -5027,7 +5294,8 @@ namespace video {
     initialization_cancel_t cancelled = {},
     bool *operation_cancelled_out = nullptr,
     bool *gate_contended_out = nullptr,
-    amf::lifecycle::initialization_failure_e *failure_out = nullptr) {
+    amf::lifecycle::initialization_failure_e *failure_out = nullptr,
+    std::optional<encoder_t::codec_flags_t> probe_flags = std::nullopt) {
     if (!cancelled) cancelled = []() { return false; };
     if (operation_cancelled_out) *operation_cancelled_out = false;
     if (gate_contended_out) *gate_contended_out = false;
@@ -5035,7 +5303,7 @@ namespace video {
     bool gate_contended = false;
     if (dynamic_cast<platf::avcodec_encode_device_t *>(encode_device.get())) {
       auto avcodec_encode_device = boost::dynamic_pointer_cast<platf::avcodec_encode_device_t>(std::move(encode_device));
-      return make_avcodec_encode_session(disp, encoder, config, width, height, std::move(avcodec_encode_device));
+      return make_avcodec_encode_session(disp, encoder, config, width, height, std::move(avcodec_encode_device), probe_flags);
     } else if (dynamic_cast<platf::nvenc_encode_device_t *>(encode_device.get())) {
       auto nvenc_encode_device = boost::dynamic_pointer_cast<platf::nvenc_encode_device_t>(std::move(encode_device));
       return make_nvenc_encode_session(config, std::move(nvenc_encode_device));
@@ -5168,7 +5436,8 @@ namespace video {
     bool &operation_cancelled,
     bool &gate_contended,
     std::optional<sunshine_colorspace_t> required_colorspace = std::nullopt,
-    const SS_HDR_METADATA *required_hdr_metadata = nullptr) {
+    const SS_HDR_METADATA *required_hdr_metadata = nullptr,
+    std::optional<encoder_t::codec_flags_t> probe_flags = std::nullopt) {
     operation_cancelled = false;
     gate_contended = false;
     if (!disp || native_amf_lifecycle_gate.is_quarantined()) {
@@ -5214,7 +5483,7 @@ namespace video {
     std::thread initialization_thread;
     try {
       initialization_thread = std::thread {
-        [config, width, height, prepared_device = std::move(prepared_device), prepared_bundle = std::move(prepared_bundle), handoff]() mutable {
+        [config, width, height, prepared_device = std::move(prepared_device), prepared_bundle = std::move(prepared_bundle), handoff, probe_flags]() mutable {
           bool gate_finished = false;
           auto gate_cleanup = util::fail_guard([&gate_finished]() {
             if (!gate_finished) {
@@ -5224,7 +5493,8 @@ namespace video {
           try {
             if (prepared_device->is_codec_supported(amdvce_ffmpeg.codec_from_config(config).name, config)) {
               prepared_bundle.session = make_encode_session(
-                nullptr, amdvce_ffmpeg, config, width, height, std::move(prepared_device));
+                nullptr, amdvce_ffmpeg, config, width, height, std::move(prepared_device),
+                std::chrono::steady_clock::time_point::max(), {}, nullptr, nullptr, nullptr, probe_flags);
             }
             const bool initialized = static_cast<bool>(prepared_bundle.session);
             const bool accepted = handoff->publish(std::move(prepared_bundle));
@@ -5388,6 +5658,7 @@ namespace video {
     std::unique_ptr<encode_session_t> prepared_session,
     safe::signal_t &reinit_event,
     const encoder_t &encoder,
+    const encoder_t::codec_flags_t &codec_flags,
     hdr_info_t pending_hdr_info,
     void *channel_data,
     std::chrono::steady_clock::time_point initialization_deadline,
@@ -5407,7 +5678,7 @@ namespace video {
                      make_encode_session(
                        disp.get(), encoder, config, disp->width, disp->height,
                        std::move(encode_device), initialization_deadline, initialization_cancelled,
-                       &initialization_was_cancelled, &initialization_gate_contended);
+                       &initialization_was_cancelled, &initialization_gate_contended, nullptr, codec_flags);
 #if defined(__linux__)
     BOOST_LOG(info) << "Linux encoder dimensions: encoder=" << encoder.name
                     << " capture=" << disp->width << 'x' << disp->height
@@ -5683,7 +5954,7 @@ namespace video {
       // VideoToolbox emits asynchronously, so a frame's packet only comes out of a later call.
       // Input-only sessions have no later frame, so drain the encoder for it, as AMF does below.
       if (auto *avcodec_session = dynamic_cast<avcodec_encode_session_t *>(session.get());
-          avcodec_session && encode_avcodec(dummy_frame_index, *avcodec_session, packets, channel_data, now, now, now, true)) {
+          avcodec_session && encode_avcodec(dummy_frame_index, *avcodec_session, packets, channel_data, now, now, now, {}, true)) {
         BOOST_LOG(error) << "Could not drain the input-only dummy packet"sv;
         return native_amf_failure();
       }
@@ -5828,7 +6099,7 @@ namespace video {
         config.client_requested_bitrate = *latest_bitrate;
         if (session->set_bitrate(*latest_bitrate)) {
           BOOST_LOG(info) << "Applied runtime bitrate "sv << *latest_bitrate << " kbps (live)"sv;
-        } else if (frame_nr > 1) {
+        } else {
           BOOST_LOG(info) << "Rebuilding encoder to apply runtime bitrate "sv << *latest_bitrate << " kbps"sv;
           break;
         }
@@ -5856,6 +6127,7 @@ namespace video {
       std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
       std::optional<std::chrono::steady_clock::time_point> capture_timestamp;
       std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp;
+      frame_qualification_t qualification;
       bool placeholder_input = bootstrap_state.current_input_placeholder;
 
       // Also service ready output on zero-wait bootstrap and requested-IDR
@@ -5991,6 +6263,7 @@ namespace video {
 
           if (!placeholder_input) {
             bootstrap_state.real_frame_seen = true;
+            qualification = matching_qualification(config.capture_qualification, img->capture_qualification, img->capture_route);
             // Direct WGC input can convert a newer frame than the one claimed: the
             // converted frame's stamps replace the claimed ones, and the pacing
             // smoothing below starts from them.
@@ -6029,7 +6302,7 @@ namespace video {
         continue;
       }
 
-      if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp, capture_timestamp, host_processing_timestamp)) {
+      if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp, capture_timestamp, host_processing_timestamp, qualification)) {
         BOOST_LOG(error) << "Could not encode video packet"sv;
         native_amf_runtime_failed = native_amf_session;
         break;
@@ -6128,6 +6401,9 @@ namespace video {
 
     if (auto geometry = display->input_geometry_snapshot()) {
       input::geometry::apply_snapshot_to_port(result, *geometry);
+      if (geometry->valid && geometry->output_logical_width > 0 && geometry->output_logical_height > 0) {
+        result.scalar_tpcoords = std::fminf(wd / geometry->output_logical_width, hd / geometry->output_logical_height);
+      }
     }
 #ifdef __linux__
     // The machine-scoped host learns the layout from KScreen. A Remote Monitor added or
@@ -6145,6 +6421,9 @@ namespace video {
         result.scalar_tpcoords = std::fminf(wd / live->output.logical_width, hd / live->output.logical_height);
       }
     }
+    // A reopened display supersedes all geometry from its previous capture,
+    // including a snapshot published by a late encoder on that display.
+    result.capture_generation = display->recovery_capture_instance;
 #endif
     return result;
   }
@@ -6358,9 +6637,10 @@ namespace video {
     std::vector<std::string> &display_names,
     int &display_p,
     std::uint64_t &switch_display_generation,
-    std::optional<std::string> &pending_switch_output
+    std::optional<std::string> &pending_switch_output,
+    private_capture_t &private_capture
   ) {
-    const auto *enc_ptr = chosen_encoder;
+    const auto *enc_ptr = current_encoder_selection().encoder;
     if (!enc_ptr) {
       BOOST_LOG(error) << "No encoder available for sync encoding"sv;
       return encode_e::error;
@@ -6380,6 +6660,7 @@ namespace video {
       synced_session_ctxs.emplace_back(std::make_unique<sync_session_ctx_t>(std::move(*ctx)));
     }
     const auto manual_switch_selection =
+      private_capture.output ? policy::capture_selection_e::exclusive_private :
       synced_session_ctxs.front()->config.capture_source == capture_source_e::active_output ?
         video::policy::capture_selection_e::process_preferred :
         video::policy::capture_selection_e::exact_output;
@@ -6405,9 +6686,21 @@ namespace video {
       }
       // Refresh display names since a display removal might have caused the reinitialization
       if (synced_session_ctxs.front()->config.capture_target_valid && !synced_session_ctxs.front()->config.capture_target_valid()) return encode_e::error;
+      if (private_capture.output) {
+        disp = private_capture.open(encoder.platform_formats->dev_type, synced_session_ctxs.front()->config, display_names, display_p,
+                                    *switch_display_event, switch_display_generation, display_retry_failures);
+        if (disp || !private_capture.wait_for_retry(display_retry_failures)) break;
+        continue;
+      }
       const auto exact_output = synced_session_ctxs.front()->config.capture_source == capture_source_e::exact_output;
       const auto required_output = exact_output ? synced_session_ctxs.front()->config.capture_output : std::nullopt;
-      refresh_displays(encoder.platform_formats->dev_type, display_names, display_p, required_output, exact_output, policy::should_log_display_retry(display_retry_failures));
+      if (!refresh_displays(
+        encoder.platform_formats->dev_type,
+        display_names,
+        display_p,
+        required_output,
+        display_retry_failures, &synced_session_ctxs.front()->config, exact_output
+      )) return encode_e::error;
 
       const bool allow_process_display_preference = video::policy::may_apply_process_display_preference(
         synced_session_ctxs.front()->config.capture_source == capture_source_e::active_output ?
@@ -6556,6 +6849,7 @@ namespace video {
           std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
           std::optional<std::chrono::steady_clock::time_point> capture_timestamp;
           std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp;
+          frame_qualification_t qualification;
           bool placeholder_input = pos->bootstrap.current_input_placeholder;
 
           if (frame_captured) {
@@ -6602,6 +6896,7 @@ namespace video {
 
             if (!placeholder_input) {
               pos->bootstrap.real_frame_seen = true;
+              if (converted.encode) qualification = matching_qualification(ctx->config.capture_qualification, img->capture_qualification, img->capture_route);
               capture_timestamp = converted.frame_timestamp;
               host_processing_timestamp = converted.host_processing_timestamp;
               frame_timestamp = capture_timestamp;
@@ -6615,7 +6910,7 @@ namespace video {
             continue;
           }
 
-          if (encode(ctx->frame_nr++, *pos->session, ctx->packets, ctx->channel_data, frame_timestamp, capture_timestamp, host_processing_timestamp)) {
+          if (encode(ctx->frame_nr++, *pos->session, ctx->packets, ctx->channel_data, frame_timestamp, capture_timestamp, host_processing_timestamp, qualification)) {
             BOOST_LOG(error) << "Could not encode video packet"sv;
             ctx->shutdown_event->raise(true);
 
@@ -6633,10 +6928,8 @@ namespace video {
         })
 
         if (auto requested = switch_display_event->view_if_newer(switch_display_generation)) {
-          pending_switch_output = video::policy::select_manual_display_output(
-            manual_switch_selection,
-            *requested,
-            display_names
+          pending_switch_output = private_capture.select_switch(
+            encoder.platform_formats->dev_type, manual_switch_selection, *requested, display_names
           );
           if (*requested < 0 || pending_switch_output) {
             ec = platf::capture_e::reinit;
@@ -6656,6 +6949,7 @@ namespace video {
         img_out->frame_timestamp.reset();
         img_out->host_processing_timestamp.reset();
         img_out->capture_pacing_timestamp.reset();
+        img_out->capture_qualification.reset();
         return true;
       };
 
@@ -6724,13 +7018,19 @@ namespace video {
     auto switch_display_event = mail::man->event<int>(mail::switch_display);
     std::uint64_t switch_display_generation {switch_display_event->generation()};
     std::optional<std::string> pending_switch_output;
+    private_capture_t private_capture {capture_source_e::active_output, [&] {
+      return ctx.running() && (ctx.peek() || std::ranges::any_of(synced_session_ctxs, [](const auto &session) {
+        return !session->shutdown_event->peek();
+      }));
+    }};
     while (encode_run_sync(
              synced_session_ctxs,
              ctx,
              display_names,
              display_p,
              switch_display_generation,
-             pending_switch_output
+             pending_switch_output,
+             private_capture
            ) == encode_e::reinit) {}
   }
 
@@ -6791,6 +7091,8 @@ namespace video {
     safe::mail_t mail,
     img_event_t images,
     config_t &config,
+    int maximum_wire_kbps,
+    int audio_control_reserve_kbps,
     std::shared_ptr<platf::display_t> disp,
     const sunshine_colorspace_t &colorspace,
     safe::signal_t &reinit_event,
@@ -6804,16 +7106,15 @@ namespace video {
     params.yuv444 = config.chromaSamplingType == 1;
     params.colorspace = colorspace;
     params.rtx_hdr = config.rtx_hdr_active;
+    params.high_queue_priority = config::get_pyrowave_high_priority();
     params.framerate = config.framerate;
     params.bitrate_kbps = config.bitrate;
     params.framing = config.pyrowave_framing;
     params.packetsize = config.packetsize;
+    params.frame_header_bytes = config.pyrowave_frame_header_bytes;
     params.critical_fec_percentage = config::stream.pyrowave_critical_fec_percentage;
     params.min_parity_shards = config.pyrowave_min_parity_shards;
     params.critical_fec = params.critical_fec_percentage > 0;
-
-    const int maximum_wire_kbps = config.client_requested_bitrate > 0 ? config.client_requested_bitrate : config.bitrate;
-    const int audio_control_reserve_kbps = std::max(0, maximum_wire_kbps - config.bitrate);
 
     auto encoder = pyrowave::host::make_encoder(params, disp);
     if (!encoder) {
@@ -6880,8 +7181,10 @@ namespace video {
 
       std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
       std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp;
+      frame_qualification_t qualification;
       if (auto img = images->pop(max_frametime)) {
         if (!is_placeholder_capture_image(*img)) {
+          qualification = matching_qualification(config.capture_qualification, img->capture_qualification, img->capture_route);
           frame_timestamp = img->frame_timestamp;
           host_processing_timestamp = img->host_processing_timestamp;
         }
@@ -6911,6 +7214,7 @@ namespace video {
       const auto detail_fec = params.critical_fec && params.framing == pyrowave::policy::framing_e::records ?
                                 detail_fec_controller.observe(frame, submitted_at, config.bitrate) :
                                 pyrowave::policy::detail_fec_t {};
+      const bool has_payload = !frame.empty();
       auto packet = std::make_unique<packet_raw_generic>(std::move(frame), frame_nr++, true);
       frame = {};
       packet->channel_data = channel_data;
@@ -6925,6 +7229,7 @@ namespace video {
       packets->raise_latest(std::move(packet), [channel_data](const packet_t &pending) {
         return pending->channel_data == channel_data;
       });
+      if (qualification && has_payload) qualification.encoded();
 
       // While streaming check to see if the mouse is present and enable Mouse Keys to force the cursor to appear
       // This is useful for KVM switch scenarios where mouse may disappear during streaming
@@ -6964,15 +7269,13 @@ namespace video {
       config.capture_source,
       capture_thread_async,
       [encoder_override](capture_thread_async_ctx_t &ctx) {
-        return start_capture_async_with(ctx, encoder_override ? encoder_override : chosen_encoder);
+        return start_capture_async_with(ctx, encoder_override);
       },
       end_capture_async,
-      // The shared producer captures in chosen_encoder's memory type. A stream on an encoder
+      // The shared producer captures in the active encoder's memory type. A stream on an encoder
       // with another one (software, or another GPU's encoder on Linux) gets its own producer;
       // on Windows every hardware encoder captures through DXGI and keeps sharing it.
-      private_source ||
-        (encoder_override != nullptr && chosen_encoder != nullptr &&
-         encoder_override->platform_formats->dev_type != chosen_encoder->platform_formats->dev_type)
+      private_source || captures_apart_from_active(encoder_override)
     };
     if (!source.get()) {
       return result;
@@ -6990,6 +7293,12 @@ namespace video {
       BOOST_LOG(error) << "Shared capture session queue is full or stopped; rejecting the session."sv;
       return result;
     }
+
+    // Retain the link ceiling and original overhead across encoder reinitialization.
+    const int initial_wire_kbps = config.client_requested_bitrate > 0 ? config.client_requested_bitrate : config.bitrate;
+    const int audio_control_reserve_kbps = std::max(0, initial_wire_kbps - config.bitrate);
+    const int maximum_wire_kbps = config.pyrowave_link_bitrate_limit_kbps > 0 ?
+                                  config.pyrowave_link_bitrate_limit_kbps : std::numeric_limits<int>::max();
 
     if (!source_ctx.capture_ctx_queue->running()) {
       return result;
@@ -7070,21 +7379,27 @@ namespace video {
 
         // absolute mouse coordinates require that the dimensions of the screen are known
         publish_touch_port(touch_port_event, make_port(display.get(), config));
-        if (!encode_run_pyrowave(frame_nr, mail, images, config, display, colorspace, source_ctx.reinit_event, channel_data, std::move(hdr_info), last_hdr_info)) {
+        if (!encode_run_pyrowave(frame_nr, mail, images, config, maximum_wire_kbps, audio_control_reserve_kbps,
+                                display, colorspace, source_ctx.reinit_event, channel_data, std::move(hdr_info), last_hdr_info)) {
           // Shutdown, or an encoder failure: end the session either way.
           return result;
         }
         continue;
       }
 
-      auto *enc_ptr = encoder_override ? encoder_override : chosen_encoder;
+      // Remote Input's private source and its encoder must use the same probe result.
+      auto selection = source_ctx.session_selection(config.capture_source);
+      if (encoder_override && encoder_override != selection.encoder) {
+        // Phase Desk Host: this stream runs on another encoder than the active one.
+        selection = selection_for_encoder(*encoder_override);
+      }
+      auto *enc_ptr = selection.encoder;
       if (!enc_ptr) {
         BOOST_LOG(error) << "No encoder available for async capture"sv;
         return result;
       }
 #ifdef _WIN32
-      if (config::video.encoder.empty() && enc_ptr == &amdvce_ffmpeg &&
-          native_amf_probe_retry_allowed.load(std::memory_order_acquire)) {
+      if (config::video.encoder.empty() && enc_ptr == &amdvce_ffmpeg && selection.retry_native_amf) {
         enc_ptr = &amdvce_experimental;
       }
 #endif
@@ -7110,10 +7425,11 @@ namespace video {
                                     amd.amd_input_queue_size != 0 || amd.amd_smart_access_video ||
                                     amd.amd_lowlatency_mode || amd.amd_high_motion_quality_boost ||
                                     amd.amd_av1_screen_content || amd.amd_av1_latency_mode;
+        const auto &legacy_flags = selection.legacy_amf_flags.for_codec(config.videoFormat);
         const bool compatible = amf::lifecycle::legacy_stream_format_compatible(
           config.videoFormat, config.chromaSamplingType, config.dynamicRange != 0,
           config.enableIntraRefresh == 1, native_options, config.numRefFrames,
-          amdvce_ffmpeg.codec_from_config(config)[encoder_t::REF_FRAMES_RESTRICT]);
+          legacy_flags[encoder_t::REF_FRAMES_RESTRICT]);
         std::optional<sunshine_colorspace_t> native_colorspace;
         std::optional<SS_HDR_METADATA> native_hdr_metadata;
         const auto native = [&]() -> result_t {
@@ -7145,7 +7461,7 @@ namespace video {
             display, config, display->width, display->height,
             std::chrono::steady_clock::now() + 5s, initialization_cancelled,
             initialization_was_cancelled, initialization_gate_contended,
-            native_colorspace, native_hdr_metadata ? &*native_hdr_metadata : nullptr);
+            native_colorspace, native_hdr_metadata ? &*native_hdr_metadata : nullptr, legacy_flags);
           if (bundle && bundle->session) return {std::move(*bundle), failure_e::none};
           return {std::nullopt, initialization_was_cancelled ? failure_e::cancelled :
                                 initialization_gate_contended ? failure_e::busy : failure_e::encoder_init};
@@ -7218,6 +7534,7 @@ namespace video {
         std::move(prepared_session),
         source_ctx.reinit_event,
         session_encoder,
+        selection.flags.for_codec(config.videoFormat),
         std::move(pending_hdr_info),
         channel_data,
         initialization_deadline,
@@ -7311,18 +7628,19 @@ namespace video {
      * Phase Desk Host: the encoder of the GPU this stream's own display is on, when that is
      * not the GPU of the active probe.
      *
-     * Every stream used chosen_encoder, and a launch does not probe while another stream
+     * Every stream used the active encoder, and a launch does not probe while another stream
      * runs. On a laptop with two GPUs, a Remote Monitor (a virtual display on the NVIDIA GPU)
      * opened next to a Desktop session (the AMD screen) was handed AMD's encoder. AMF cannot
      * take a picture on the NVIDIA GPU, so the stream fell to the software encoder: H.264
      * only, on the CPU, slow and jittery (two-GPU laptop, 28/11/2026). The reverse order has the same
      * problem. The saved probe of the stream's own adapter supplies its encoder, with the
-     * capabilities that probe found; chosen_encoder and the other stream are not touched.
+     * capabilities that probe found; the active encoder and the other stream are not touched.
      *
-     * nullptr keeps chosen_encoder: one GPU, the stream's display on the active GPU, an
+     * nullptr keeps the active encoder: one GPU, the stream's display on the active GPU, an
      * adapter that was never probed, or a probe running right now.
      */
     encoder_t *encoder_for_stream_display(const config_t &config) {
+      encoder_t *const active = current_encoder_selection().encoder;
 #ifdef _WIN32
       if (config.videoFormat == 3) {
         return nullptr;  // PyroWave runs its own encoder path.
@@ -7362,21 +7680,19 @@ namespace video {
           return nullptr;
         }
         const auto *found = state.find_saved(key);
-        if (found == nullptr || found->encoder == nullptr || found->encoder == chosen_encoder) {
+        if (found == nullptr || found->selection.encoder == nullptr || found->selection.encoder == active) {
           return nullptr;
         }
         saved = *found;
       }
       // The other adapter's probe ran this encoder too and left its capabilities describing
       // that adapter. Put back what this adapter's probe found (as restore_saved_probe does).
-      saved.encoder->h264.capabilities = saved.h264_capabilities;
-      saved.encoder->hevc.capabilities = saved.hevc_capabilities;
-      saved.encoder->av1.capabilities = saved.av1_capabilities;
+      saved.selection.flags.publish(*saved.selection.encoder);
       BOOST_LOG(info) << "This stream's display ("sv << target.display_name << ") is on another GPU ("sv
                       << key.adapter_identity << ") than the active encoder ["sv
-                      << (chosen_encoder ? chosen_encoder->name : std::string_view {"none"})
-                      << "]; it uses that GPU's encoder ["sv << saved.encoder->name << "]."sv;
-      return saved.encoder;
+                      << (active ? active->name : std::string_view {"none"})
+                      << "]; it uses that GPU's encoder ["sv << saved.selection.encoder->name << "]."sv;
+      return saved.selection.encoder;
 #elif defined(__linux__) || defined(linux) || defined(__linux) || defined(__FreeBSD__)
       // Linux: each encoder captures through its own memory type, and KMS capture lists for
       // an encoder only the displays its GPU can import (NVENC: NVIDIA cards; VA-API: the
@@ -7384,7 +7700,7 @@ namespace video {
       // encoder can't see: NVENC active, the built-in screen on the Intel card. Such a stream
       // takes the first encoder in probe order that lists its display and can take it. Wayland,
       // KWin and portal capture list the same displays for every encoder: nothing changes there.
-      if (config.videoFormat == 3 || chosen_encoder == nullptr || chosen_encoder == &software) {
+      if (config.videoFormat == 3 || active == nullptr || active == &software) {
         return nullptr;  // PyroWave runs its own encoder path; software lists every display.
       }
   #if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
@@ -7413,11 +7729,11 @@ namespace video {
           return boost::iequals(name, wanted);
         });
       };
-      if (lists_display(*chosen_encoder)) {
+      if (lists_display(*active)) {
         return nullptr;
       }
       for (auto *candidate : encoders) {
-        if (candidate == chosen_encoder || candidate == &software) {
+        if (candidate == active || candidate == &software) {
           continue;
         }
   #if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
@@ -7425,11 +7741,11 @@ namespace video {
           continue;
         }
   #endif
-        if (!lists_display(*candidate) || !hardware_encoder_takes_stream(*candidate, config, chosen_encoder->name, wanted)) {
+        if (!lists_display(*candidate) || !hardware_encoder_takes_stream(*candidate, config, active->name, wanted)) {
           continue;
         }
         BOOST_LOG(info) << "This stream's display ("sv << (wanted.empty() ? std::string {"the default one"} : wanted)
-                        << ") is not one the active encoder ["sv << chosen_encoder->name
+                        << ") is not one the active encoder ["sv << active->name
                         << "] can capture; it uses the encoder of its own GPU ["sv << candidate->name << "]."sv;
         return candidate;
       }
@@ -7482,8 +7798,13 @@ namespace video {
     config_t config,
     void *channel_data
   ) {
+    // This is the lifetime of the requesting media worker, including encoder
+    // reinitializations. Its transaction cannot outlive it on a shared capture.
+    const auto cancel_qualification = util::fail_guard([ticket = config.capture_qualification]() {
+      if (ticket) ticket->cancel();
+    });
     // Snapshot the encoder pointer to avoid races with concurrent probe_encoders() calls
-    auto *encoder = chosen_encoder;
+    auto *encoder = current_encoder_selection().encoder;
     if (!encoder) {
       BOOST_LOG(error) << "No encoder available for capture"sv;
       return;
@@ -7493,7 +7814,7 @@ namespace video {
 
     idr_events->raise(true);
     // A stream on another GPU's display has its own encoder; the synchronous path shares
-    // chosen_encoder, so such a stream runs on the async path.
+    // the active encoder, so such a stream runs on the async path.
     auto *stream_encoder = encoder_for_stream_display(config);
     // PyroWave sessions always run on the async path (see encode_run_pyrowave).
     if (stream_encoder || (encoder->flags & PARALLEL_ENCODING) || config.capture_source != capture_source_e::active_output ||
@@ -7541,7 +7862,14 @@ namespace video {
     VUI_PARAMS = 0x01,  ///< VUI parameters
   };
 
-  int validate_config(std::shared_ptr<platf::display_t> disp, const encoder_t &encoder, const config_t &config) {
+  int validate_config(
+    std::shared_ptr<platf::display_t> disp,
+    const encoder_t &encoder,
+    const config_t &config,
+    safe::signal_t *shutdown,
+    const encoder_t::codec_flags_t &probe_flags,
+    [[maybe_unused]] bool &amf_retry
+  ) {
     const int max_attempts = config.videoFormat >= 1 ? 3 : 1;  // HEVC/AV1 can fail transiently during probing
     // The tight submission/wall-clock bounds exist for AMF drivers that stall in
     // INPUT_FULL; probing for every other encoder keeps the pre-existing limits
@@ -7555,6 +7883,14 @@ namespace video {
     const int max_probe_submissions = amf_probe ? 64 : 256;
     const auto probe_start = std::chrono::steady_clock::now();
     const auto probe_deadline = probe_start + probe_timeout;
+    auto submission_deadline = std::optional {probe_deadline};
+#ifdef _WIN32
+    if (&encoder == &nvenc && config.videoFormat == 1 && config.dynamicRange) {
+      // Slow NVENC Main10 setup can exhaust the deadline before the first encode.
+      // Start the bounded submission window once the first attempt has a frame ready.
+      submission_deadline.reset();
+    }
+#endif
     const auto codec_name = [&]() -> std::string_view {
       switch (config.videoFormat) {
         case 0:
@@ -7569,6 +7905,9 @@ namespace video {
     }();
 
     for (int attempt = 1; attempt <= max_attempts; ++attempt) {
+      if (shutdown && shutdown->peek()) {
+        return -1;
+      }
       auto validate_once = [&]() -> util::optional_t<int> {
         std::unique_ptr<encode_session_t> session;
 #ifdef _WIN32
@@ -7578,7 +7917,7 @@ namespace video {
           auto legacy = make_legacy_amf_session_bounded(
             disp, config, disp->width, disp->height,
             probe_deadline, []() { return false; },
-            legacy_cancelled, legacy_gate_contended);
+            legacy_cancelled, legacy_gate_contended, std::nullopt, nullptr, probe_flags);
           if (legacy_cancelled || legacy_gate_contended) {
             return util::false_v<util::optional_t<int>>;
           }
@@ -7587,17 +7926,15 @@ namespace video {
 #endif
         {
           auto encode_device = make_encode_device(*disp, encoder, config);
-          if (encode_device) {
+          if (encode_device && !(shutdown && shutdown->peek())) {
             amf::lifecycle::initialization_failure_e failure = amf::lifecycle::initialization_failure_e::device_or_capture;
             session = make_encode_session(
               disp.get(), encoder, config, disp->width, disp->height,
-              std::move(encode_device), probe_deadline, []() { return false; }, nullptr, nullptr, &failure);
+              std::move(encode_device), probe_deadline, []() { return false; }, nullptr, nullptr, &failure, probe_flags);
 #ifdef _WIN32
             if (&encoder == &amdvce_experimental && config.videoFormat == 0) {
-              native_amf_probe_retry_allowed.store(
-                !session && (failure == amf::lifecycle::initialization_failure_e::encoder_create ||
-                             failure == amf::lifecycle::initialization_failure_e::encoder_init),
-                std::memory_order_release);
+              amf_retry = !session && (failure == amf::lifecycle::initialization_failure_e::encoder_create ||
+                                       failure == amf::lifecycle::initialization_failure_e::encoder_init);
             }
 #endif
           }
@@ -7622,6 +7959,10 @@ namespace video {
           destroy_encode_session_bounded(session, "probe"sv);
         });
 
+        if (shutdown && shutdown->peek()) {
+          return util::false_v<util::optional_t<int>>;
+        }
+
         // Keep the probe image alive while native AMF primes a lookahead pipeline.
         // Every PA input is rendered into a newly reserved ring surface; repeatedly
         // submitting the first surface cannot make progress if AMF still owns it.
@@ -7636,15 +7977,16 @@ namespace video {
         auto probe_mail = std::make_shared<safe::mail_raw_t>();
         auto packets = probe_mail->queue<packet_t>(mail::video_packets);
 
-        // Bound the whole codec probe by both submissions and wall time. An AMF driver
-        // stalled in INPUT_FULL can make a single encode() call take hundreds of
-        // milliseconds, so the old 256-attempt limit could block startup for minutes
-        // and even outlive the service shutdown watchdog. The deadline is shared by
-        // HEVC/AV1 retries below, keeping the complete validation below one watchdog
-        // interval while still leaving ample time for a cold hardware encoder.
+        if (!submission_deadline) {
+          submission_deadline = std::chrono::steady_clock::now() + probe_timeout;
+        }
+        // Bound packet validation by submission count and a deadline shared by all retries.
         for (int probe_attempts = 0; !packets->peek(); ++probe_attempts) {
+          if (shutdown && shutdown->peek()) {
+            return util::false_v<util::optional_t<int>>;
+          }
           const auto now = std::chrono::steady_clock::now();
-          if (probe_attempts >= max_probe_submissions || now >= probe_deadline) {
+          if (probe_attempts >= max_probe_submissions || now >= *submission_deadline) {
             const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - probe_start);
             BOOST_LOG(error) << "Encoder probe produced no packet after "sv << probe_attempts
                              << " submissions in " << elapsed.count() << "ms; treating "sv
@@ -7690,6 +8032,9 @@ namespace video {
       };
 
       auto result = validate_once();
+      if (shutdown && shutdown->peek()) {
+        return -1;
+      }
 #if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
       if (&encoder == &nvenc && native_nvenc_runtime_quarantined.load(std::memory_order_acquire)) {
         BOOST_LOG(error) << "NvEnc: native probe teardown was unsafe; rejecting the probe result and quarantining native NVENC until process restart"sv;
@@ -7712,16 +8057,66 @@ namespace video {
     return -1;
   }
 
+#ifdef _WIN32
+  capture_probe_result_e probe_capture(const config_t &config) {
+    std::lock_guard<std::mutex> lock(encoder_probe_mutex);
+    const auto *encoder = current_encoder_selection().encoder;
+    if (!encoder) {
+      return capture_probe_result_e::encoder_unavailable;
+    }
+    display_device::DisplayRecoveryBehaviorGuard skip_recovery(display_device::DisplayRecoveryBehavior::Skip);
+    const auto type = encoder->platform_formats->dev_type;
+    std::vector<std::string> outputs;
+    int selected = -1;
+    if (config.capture_source == capture_source_e::exact_output) {
+      if (!config.capture_output || config.capture_output->empty()) {
+        return capture_probe_result_e::display_unavailable;
+      }
+      // Enumeration filters Desktop Duplication failures such as access denied.
+      // Open the exact recovery target even if that filter cannot see it; the
+      // native open reports whether this is a display or secure-desktop error.
+      outputs.push_back(display_device::map_output_name(*config.capture_output));
+      if (outputs.back().empty()) {
+        return capture_probe_result_e::display_unavailable;
+      }
+      selected = 0;
+    } else {
+      refresh_displays(type, outputs, selected);
+    }
+    if (outputs.empty() || selected < 0 || selected >= static_cast<int>(outputs.size())) {
+      return capture_probe_result_e::display_unavailable;
+    }
+    // Match normal capture selection and adapter policy. Never publish a probe
+    // as a live capture instance or retain its backend across RTSP admission.
+    auto display = platf::display(type, outputs[selected], config);
+    if (display) {
+      return capture_probe_result_e::ready;
+    }
+    return platf::dxgi::capture_initialization_display_unavailable ?
+             capture_probe_result_e::display_unavailable :
+             capture_probe_result_e::capture_failed;
+  }
+#endif
+
   bool validate_encoder(
-    encoder_t &encoder,
+    const encoder_t &encoder,
     const bool expect_failure,
     const std::optional<platf::adapter_id_t> &required_adapter,
     std::optional<platf::adapter_id_t> *actual_adapter,
-    const std::string &probe_display_name
+    const std::string &probe_display_name,
+    const int hevc_mode,
+    const int av1_mode,
+    safe::signal_t *shutdown,
+    encoder_probe_flags_t &flags,
+    bool &amf_retry
   ) {
 #ifdef _WIN32
     (void) probe_display_name;
 #endif
+    const auto cancelled = [shutdown]() { return shutdown && shutdown->peek(); };
+    if (cancelled()) {
+      return false;
+    }
     if (actual_adapter) {
       actual_adapter->reset();
     }
@@ -7729,36 +8124,46 @@ namespace video {
 
     BOOST_LOG(info) << "Trying encoder ["sv << encoder.name << ']';
     auto fg = util::fail_guard([&]() {
-      BOOST_LOG(info) << "Encoder ["sv << encoder.name << "] failed"sv;
+      if (!cancelled()) {
+        BOOST_LOG(info) << "Encoder ["sv << encoder.name << "] failed"sv;
+      }
     });
 
-    auto test_hevc = active_hevc_mode >= 2 || (active_hevc_mode == 0 && !(encoder.flags & H264_ONLY));
-    auto test_av1 = active_av1_mode >= 2 || (active_av1_mode == 0 && !(encoder.flags & H264_ONLY));
+    auto test_hevc = hevc_mode >= 2 || (hevc_mode == 0 && !(encoder.flags & H264_ONLY));
+    auto test_av1 = av1_mode >= 2 || (av1_mode == 0 && !(encoder.flags & H264_ONLY));
 
-    encoder.h264.capabilities.set();
-    encoder.hevc.capabilities.set();
-    encoder.av1.capabilities.set();
+    flags.h264.set();
+    flags.hevc.set();
+    flags.av1.set();
 
     auto clear_capabilities = [&]() {
-      encoder.h264.capabilities.reset();
-      encoder.hevc.capabilities.reset();
-      encoder.av1.capabilities.reset();
+      flags.h264.reset();
+      flags.hevc.reset();
+      flags.av1.reset();
+    };
+
+    const auto validate_probe_config = [&](const config_t &config) {
+      return validate_config(disp, encoder, config, shutdown, flags.for_codec(config.videoFormat), amf_retry);
     };
 
     const auto reset_probe_display = [&](const config_t &probe_config) {
+      if (cancelled()) {
+        disp.reset();
+        return;
+      }
 #ifdef _WIN32
       // Encoder capability validation is intentionally independent of WGC,
       // Desktop Duplication, GDI publication, and the interactive desktop.
       // A short retry covers transient D3D device creation without waiting for
       // display topology to converge.
       disp.reset();
-      for (int attempt = 0; attempt < 2 && !disp; ++attempt) {
+      for (int attempt = 0; attempt < 2 && !disp && !cancelled(); ++attempt) {
         disp = make_synthetic_probe_display(
           encoder.platform_formats->dev_type,
           probe_config,
           required_adapter
         );
-        if (!disp && attempt == 0) {
+        if (!disp && attempt == 0 && !cancelled()) {
           std::this_thread::sleep_for(100ms);
         }
       }
@@ -7795,7 +8200,7 @@ namespace video {
     // a different format.
     reset_probe_display(config_autoselect);
 
-    if (!disp) {
+    if (!disp || cancelled()) {
       clear_capabilities();
       return false;
     }
@@ -7815,8 +8220,11 @@ namespace video {
 
     // If we're expecting failure, use the autoselect ref config first since that will always succeed
     // if the encoder is available.
-    auto max_ref_frames_h264 = expect_failure ? -1 : validate_config(disp, encoder, config_max_ref_frames);
-    auto autoselect_h264 = max_ref_frames_h264 >= 0 ? max_ref_frames_h264 : validate_config(disp, encoder, config_autoselect);
+    auto max_ref_frames_h264 = expect_failure ? -1 : validate_probe_config(config_max_ref_frames);
+    auto autoselect_h264 = max_ref_frames_h264 >= 0 ? max_ref_frames_h264 : validate_probe_config(config_autoselect);
+    if (cancelled()) {
+      return false;
+    }
     if (autoselect_h264 < 0) {
       clear_capabilities();
       // An encoder of another GPU maker fails here on every probe (NVENC on an Intel laptop);
@@ -7826,7 +8234,7 @@ namespace video {
       return false;
     } else if (expect_failure) {
       // We expected failure, but actually succeeded. Do the max_ref_frames probe we skipped.
-      max_ref_frames_h264 = validate_config(disp, encoder, config_max_ref_frames);
+      max_ref_frames_h264 = validate_probe_config(config_max_ref_frames);
     }
 
     std::vector<std::pair<validate_flag_e, encoder_t::flag_e>> packet_deficiencies {
@@ -7834,77 +8242,87 @@ namespace video {
     };
 
     for (auto [validate_flag, encoder_flag] : packet_deficiencies) {
-      encoder.h264[encoder_flag] = (max_ref_frames_h264 & validate_flag && autoselect_h264 & validate_flag);
+      flags.h264[encoder_flag] = (max_ref_frames_h264 & validate_flag && autoselect_h264 & validate_flag);
     }
 
-    encoder.h264[encoder_t::REF_FRAMES_RESTRICT] = max_ref_frames_h264 >= 0;
-    encoder.h264[encoder_t::PASSED] = true;
+    flags.h264[encoder_t::REF_FRAMES_RESTRICT] = max_ref_frames_h264 >= 0;
+    flags.h264[encoder_t::PASSED] = true;
 
+    if (cancelled()) {
+      return false;
+    }
     if (test_hevc) {
       config_max_ref_frames.videoFormat = 1;
       config_autoselect.videoFormat = 1;
 
       if (disp->is_codec_supported(encoder.hevc.name, config_autoselect)) {
-        auto max_ref_frames_hevc = validate_config(disp, encoder, config_max_ref_frames);
+        auto max_ref_frames_hevc = validate_probe_config(config_max_ref_frames);
 
         // If H.264 succeeded with max ref frames specified, assume that we can count on
         // HEVC to also succeed with max ref frames specified if HEVC is supported.
         auto autoselect_hevc = (max_ref_frames_hevc >= 0 || max_ref_frames_h264 >= 0) ?
                                  max_ref_frames_hevc :
-                                 validate_config(disp, encoder, config_autoselect);
+                                 validate_probe_config(config_autoselect);
 
         for (auto [validate_flag, encoder_flag] : packet_deficiencies) {
-          encoder.hevc[encoder_flag] = (max_ref_frames_hevc & validate_flag && autoselect_hevc & validate_flag);
+          flags.hevc[encoder_flag] = (max_ref_frames_hevc & validate_flag && autoselect_hevc & validate_flag);
         }
 
-        encoder.hevc[encoder_t::REF_FRAMES_RESTRICT] = max_ref_frames_hevc >= 0;
-        encoder.hevc[encoder_t::PASSED] = max_ref_frames_hevc >= 0 || autoselect_hevc >= 0;
+        flags.hevc[encoder_t::REF_FRAMES_RESTRICT] = max_ref_frames_hevc >= 0;
+        flags.hevc[encoder_t::PASSED] = max_ref_frames_hevc >= 0 || autoselect_hevc >= 0;
       } else {
         BOOST_LOG(info) << "Encoder ["sv << encoder.hevc.name << "] is not supported on this GPU"sv;
-        encoder.hevc.capabilities.reset();
+        flags.hevc.reset();
       }
     } else {
       // Clear all cap bits for HEVC if we didn't probe it
-      encoder.hevc.capabilities.reset();
+      flags.hevc.reset();
     }
 
+    if (cancelled()) {
+      return false;
+    }
     if (test_av1) {
       config_max_ref_frames.videoFormat = 2;
       config_autoselect.videoFormat = 2;
 
       if (disp->is_codec_supported(encoder.av1.name, config_autoselect)) {
-        auto max_ref_frames_av1 = validate_config(disp, encoder, config_max_ref_frames);
+        auto max_ref_frames_av1 = validate_probe_config(config_max_ref_frames);
 
         // If H.264 succeeded with max ref frames specified, assume that we can count on
         // AV1 to also succeed with max ref frames specified if AV1 is supported.
         auto autoselect_av1 = (max_ref_frames_av1 >= 0 || max_ref_frames_h264 >= 0) ?
                                 max_ref_frames_av1 :
-                                validate_config(disp, encoder, config_autoselect);
+                                validate_probe_config(config_autoselect);
 
         for (auto [validate_flag, encoder_flag] : packet_deficiencies) {
-          encoder.av1[encoder_flag] = (max_ref_frames_av1 & validate_flag && autoselect_av1 & validate_flag);
+          flags.av1[encoder_flag] = (max_ref_frames_av1 & validate_flag && autoselect_av1 & validate_flag);
         }
 
-        encoder.av1[encoder_t::REF_FRAMES_RESTRICT] = max_ref_frames_av1 >= 0;
-        encoder.av1[encoder_t::PASSED] = max_ref_frames_av1 >= 0 || autoselect_av1 >= 0;
+        flags.av1[encoder_t::REF_FRAMES_RESTRICT] = max_ref_frames_av1 >= 0;
+        flags.av1[encoder_t::PASSED] = max_ref_frames_av1 >= 0 || autoselect_av1 >= 0;
       } else {
         BOOST_LOG(info) << "Encoder ["sv << encoder.av1.name << "] is not supported on this GPU"sv;
-        encoder.av1.capabilities.reset();
+        flags.av1.reset();
       }
     } else {
       // Clear all cap bits for AV1 if we didn't probe it
-      encoder.av1.capabilities.reset();
+      flags.av1.reset();
     }
 
+    if (cancelled()) {
+      return false;
+    }
     // Test HDR and YUV444 support
     {
       // H.264 is special because encoders may support YUV 4:4:4 without supporting 10-bit color depth
       if (encoder.flags & YUV444_SUPPORT) {
-        config_t config_h264_yuv444 {1920, 1080, 60, 6000, 1000, 1, 0, 1, 0, 0, 1};
-        encoder.h264[encoder_t::YUV444] = disp->is_codec_supported(encoder.h264.name, config_h264_yuv444) &&
-                                          validate_config(disp, encoder, config_h264_yuv444) >= 0;
+        config_t config_h264_yuv444 {1920, 1080, 60, 6000, 1000, 1, 0, 1, 0, 0};
+        config_h264_yuv444.chromaSamplingType = 1;
+        flags.h264[encoder_t::YUV444] = disp->is_codec_supported(encoder.h264.name, config_h264_yuv444) &&
+                                          validate_probe_config(config_h264_yuv444) >= 0;
       } else {
-        encoder.h264[encoder_t::YUV444] = false;
+        flags.h264[encoder_t::YUV444] = false;
       }
 
       const config_t generic_hdr_config = {1920, 1080, 60, 6000, 1000, 1, 0, 3, 1, 1, 0};
@@ -7912,6 +8330,9 @@ namespace video {
       // A capture backend can reject HDR entirely (stock Gamescope is SDR).
       // Keep its successful SDR probes instead of failing the whole encoder
       // when constructing an unsupported HDR capture surface.
+      if (cancelled()) {
+        return false;
+      }
       // Phase Desk Host: an encoder with no 10-bit pixel format cannot encode HDR, so
       // there is nothing to test. Trying anyway only fails on the missing format, with
       // an error for every attempt.
@@ -7927,7 +8348,7 @@ namespace video {
         // The D3D adapter remains exact while the fake source format changes to
         // FP16, exercising the real 10-bit encoder conversion path.
         reset_probe_display(generic_hdr_config);
-        if (!disp) {
+        if (!disp || cancelled()) {
           return false;
         }
         const auto hdr_probe_adapter = disp->capture_adapter_id();
@@ -7941,7 +8362,7 @@ namespace video {
           auto config = generic_hdr_config;
           config.videoFormat = video_format;
 
-          if (!flag_map[encoder_t::PASSED]) {
+          if (cancelled() || !flag_map[encoder_t::PASSED]) {
             return;
           }
 
@@ -7955,7 +8376,7 @@ namespace video {
           // gates dynamicRange configs on the current codec capability bit.
           config.chromaSamplingType = 0;
           if (disp->is_codec_supported(encoder_codec_name, config) &&
-              validate_config(disp, encoder, config) >= 0) {
+              validate_probe_config(config) >= 0) {
             flag_map[encoder_t::DYNAMIC_RANGE] = true;
           } else {
             flag_map[encoder_t::DYNAMIC_RANGE] = false;
@@ -7968,34 +8389,37 @@ namespace video {
           // encoder really produced a frame. Cleared first, the test could never pass: it logged
           // "YUV 4:4:4 not supported" and the codec was never offered in 4:4:4.
           config.chromaSamplingType = 1;
-          if ((encoder.flags & YUV444_SUPPORT) &&
+          if (!cancelled() && (encoder.flags & YUV444_SUPPORT) &&
               disp->is_codec_supported(encoder_codec_name, config)) {
             flag_map[encoder_t::YUV444] = true;
-            flag_map[encoder_t::YUV444] = validate_config(disp, encoder, config) >= 0;
+            flag_map[encoder_t::YUV444] = validate_probe_config(config) >= 0;
           }
         };
 
         // HDR is not supported with H.264. Don't bother even trying it.
-        encoder.h264[encoder_t::DYNAMIC_RANGE] = false;
+        flags.h264[encoder_t::DYNAMIC_RANGE] = false;
 
-        test_hdr_and_yuv444(encoder.hevc, 1);
-        test_hdr_and_yuv444(encoder.av1, 2);
+        test_hdr_and_yuv444(flags.hevc, 1);
+        test_hdr_and_yuv444(flags.av1, 2);
       } else {
-        encoder.h264[encoder_t::DYNAMIC_RANGE] = false;
-        encoder.hevc[encoder_t::DYNAMIC_RANGE] = false;
-        encoder.av1[encoder_t::DYNAMIC_RANGE] = false;
-        encoder.hevc[encoder_t::YUV444] = false;
-        encoder.av1[encoder_t::YUV444] = false;
+        flags.h264[encoder_t::DYNAMIC_RANGE] = false;
+        flags.hevc[encoder_t::DYNAMIC_RANGE] = false;
+        flags.av1[encoder_t::DYNAMIC_RANGE] = false;
+        flags.hevc[encoder_t::YUV444] = false;
+        flags.av1[encoder_t::YUV444] = false;
       }
     }
 
-    encoder.h264[encoder_t::VUI_PARAMETERS] = encoder.h264[encoder_t::VUI_PARAMETERS] && !config::sunshine.flags[config::flag::FORCE_VIDEO_HEADER_REPLACE];
-    encoder.hevc[encoder_t::VUI_PARAMETERS] = encoder.hevc[encoder_t::VUI_PARAMETERS] && !config::sunshine.flags[config::flag::FORCE_VIDEO_HEADER_REPLACE];
+    if (cancelled()) {
+      return false;
+    }
+    flags.h264[encoder_t::VUI_PARAMETERS] = flags.h264[encoder_t::VUI_PARAMETERS] && !config::sunshine.flags[config::flag::FORCE_VIDEO_HEADER_REPLACE];
+    flags.hevc[encoder_t::VUI_PARAMETERS] = flags.hevc[encoder_t::VUI_PARAMETERS] && !config::sunshine.flags[config::flag::FORCE_VIDEO_HEADER_REPLACE];
 
-    if (!encoder.h264[encoder_t::VUI_PARAMETERS]) {
+    if (!flags.h264[encoder_t::VUI_PARAMETERS]) {
       BOOST_LOG(info) << encoder.name << ": the H.264 encoder writes no color information (sps->vui); the host adds it to the stream"sv;
     }
-    if (encoder.hevc[encoder_t::PASSED] && !encoder.hevc[encoder_t::VUI_PARAMETERS]) {
+    if (flags.hevc[encoder_t::PASSED] && !flags.hevc[encoder_t::VUI_PARAMETERS]) {
       BOOST_LOG(info) << encoder.name << ": the HEVC encoder writes no color information (sps->vui); the host adds it to the stream"sv;
     }
 
@@ -8042,9 +8466,9 @@ namespace video {
       const bool av1_passed,
       const bool av1_hdr_supported,
       const advertised_encoder_capabilities_t &advertised_capabilities,
-      encoder_t *encoder
+      const encoder_selection_t &selection
     ) {
-      if (!key.adapter_identity_resolved || encoder == nullptr) {
+      if (!key.adapter_identity_resolved || selection.encoder == nullptr) {
         return;
       }
       EncoderProbeCacheState::saved_probe_t saved;
@@ -8055,10 +8479,7 @@ namespace video {
       saved.av1_passed = av1_passed;
       saved.av1_hdr_supported = av1_hdr_supported;
       saved.advertised_capabilities = advertised_capabilities;
-      saved.encoder = encoder;
-      saved.h264_capabilities = encoder->h264.capabilities;
-      saved.hevc_capabilities = encoder->hevc.capabilities;
-      saved.av1_capabilities = encoder->av1.capabilities;
+      saved.selection = selection;
       saved.hevc_mode = active_hevc_mode;
       saved.av1_mode = active_av1_mode;
       saved.pyrowave_mode = active_pyrowave_mode.load();
@@ -8099,9 +8520,7 @@ namespace video {
 
       // The probe of another adapter ran every encoder in the list, this one included, and
       // left its capabilities describing that adapter. Put back what this adapter's probe found.
-      saved.encoder->h264.capabilities = saved.h264_capabilities;
-      saved.encoder->hevc.capabilities = saved.hevc_capabilities;
-      saved.encoder->av1.capabilities = saved.av1_capabilities;
+      saved.selection.flags.publish(*saved.selection.encoder);
       active_hevc_mode = saved.hevc_mode;
       active_av1_mode = saved.av1_mode;
       active_pyrowave_mode = saved.pyrowave_mode;
@@ -8109,7 +8528,7 @@ namespace video {
       last_encoder_probe_supported_yuv444_for_codec = saved.yuv444_for_codec;
       update_probe_cache(
         saved.key,
-        true,
+        saved.selection,
         saved.hdr_supported,
         saved.hevc_passed,
         saved.hevc_hdr_supported,
@@ -8117,9 +8536,8 @@ namespace video {
         saved.av1_hdr_supported,
         saved.advertised_capabilities
       );
-      chosen_encoder = saved.encoder;
       BOOST_LOG(info) << "Encoder probe skipped: this adapter ("sv << key.adapter_identity
-                      << ") was probed earlier; using that result (encoder ["sv << saved.encoder->name << "])."sv;
+                      << ") was probed earlier; using that result (encoder ["sv << saved.selection.encoder->name << "])."sv;
       return true;
     }
   }  // namespace
@@ -8139,7 +8557,7 @@ namespace video {
     };
     using encoder_offers_t = std::bitset<encoder_offer_names.size()>;
 
-    encoder_offers_t encoder_offers(const encoder_t &encoder) {
+    encoder_offers_t encoder_offers(const encoder_probe_flags_t &encoder) {
       encoder_offers_t offers;
       offers.set(0, encoder.hevc[encoder_t::PASSED]);
       offers.set(1, encoder.hevc[encoder_t::PASSED] && encoder.hevc[encoder_t::DYNAMIC_RANGE]);
@@ -8154,8 +8572,8 @@ namespace video {
     // What validating `encoder` could find, from its formats and flags and the codecs the
     // probe tests (validate_encoder skips HEVC/AV1 when they are turned off).
     encoder_offers_t encoder_could_offer(const encoder_t &encoder) {
-      const bool hevc = active_hevc_mode >= 2 || (active_hevc_mode == 0 && !(encoder.flags & H264_ONLY));
-      const bool av1 = active_av1_mode >= 2 || (active_av1_mode == 0 && !(encoder.flags & H264_ONLY));
+      const bool hevc = config::video.hevc_mode >= 2 || (config::video.hevc_mode == 0 && !(encoder.flags & H264_ONLY));
+      const bool av1 = config::video.av1_mode >= 2 || (config::video.av1_mode == 0 && !(encoder.flags & H264_ONLY));
       const bool hdr = encoder.platform_formats->pix_fmt_10bit != platf::pix_fmt_e::unknown;
       const bool yuv444 = encoder.flags & YUV444_SUPPORT;
       encoder_offers_t offers;
@@ -8184,17 +8602,55 @@ namespace video {
   }  // namespace
 #endif
 
-  int probe_encoders() {
-    std::lock_guard<std::mutex> lock(encoder_probe_mutex);
+  // Phase Desk Host: validates one encoder outside a probe (the software fallback, or the encoder
+  // of another GPU for one stream) and publishes what it found on that encoder, as the probe does
+  // for each of its candidates.
+  bool validate_encoder(
+    encoder_t &encoder,
+    bool expect_failure,
+    const std::optional<platf::adapter_id_t> &required_adapter,
+    std::optional<platf::adapter_id_t> *actual_adapter,
+    const std::string &probe_display_name
+  ) {
+    encoder_probe_flags_t flags;
+    bool amf_retry = false;
+    const bool valid = validate_encoder(
+      encoder, expect_failure, required_adapter, actual_adapter, probe_display_name,
+      active_hevc_mode, active_av1_mode, nullptr, flags, amf_retry
+    );
+    flags.publish(encoder);
+    return valid;
+  }
+
+  static std::optional<int> probe_encoders_impl(safe::signal_t *shutdown) {
+    const auto cancelled = [shutdown]() { return shutdown && shutdown->peek(); };
+    std::unique_lock lock(encoder_probe_mutex, std::defer_lock);
+    if (shutdown) {
+      // A discovery request can still answer from the cache while another
+      // probe owns the encoder. Never queue behind a driver during shutdown.
+      if (cancelled() || !lock.try_lock() || cancelled()) {
+        return std::nullopt;
+      }
+    } else {
+      lock.lock();
+    }
     logging::encoder_probe_scope_t probe_log_scope;
-    const auto probe_target = resolve_probe_target();
+    const auto probe_target = resolve_probe_target(true, shutdown);
+    if (cancelled()) {
+      return std::nullopt;
+    }
     const auto &required_adapter = probe_target.required_adapter;
     const auto cache_key = build_probe_cache_key(&probe_target);
-    mark_probe_attempted(cache_key);
+    if (!shutdown) {
+      mark_probe_attempted(cache_key);
+    }
     // Attempt ownership is frozen with the target selected at probe start.
     // A topology/configuration change during validation must remain unattempted
     // under its new key so the next request can probe it immediately.
-    auto final_attempt_key_guard = util::fail_guard([cache_key]() {
+    auto final_attempt_key_guard = util::fail_guard([&]() {
+      if (cancelled()) {
+        return;
+      }
       try {
         mark_probe_attempted(cache_key);
       } catch (...) {
@@ -8243,25 +8699,29 @@ namespace video {
       return 0;
     }
 
+    if (cancelled()) {
+      return std::nullopt;
+    }
     if (!allow_encoder_probing()) {
       // Error already logged
-      update_probe_cache(cache_key, false, false, false, false, false, false);
+      update_probe_cache(cache_key, {}, false, false, false, false, false);
       return -1;
     }
-    const auto previous_active_hevc_mode = active_hevc_mode;
-    const auto previous_active_av1_mode = active_av1_mode;
-    const auto previous_active_pyrowave_mode = active_pyrowave_mode.load();
-    const auto previous_last_ref_frames_invalidation = last_encoder_probe_supported_ref_frames_invalidation;
-    const auto previous_last_yuv444_for_codec = last_encoder_probe_supported_yuv444_for_codec;
-    auto previous_encoder = chosen_encoder;
+    const auto previous_encoder = current_encoder_selection().encoder;
+    int hevc_mode = config::video.hevc_mode;
+    int av1_mode = config::video.av1_mode;
+#ifdef __linux__
+    // VA-API checks the requested HEVC level while opening the probe display.
+    // Other threads still see the last completed level.
+    capture_probe_hevc_mode = &hevc_mode;
+    auto clear_capture_probe_mode = util::fail_guard([]() { capture_probe_hevc_mode = nullptr; });
+#endif
 
-    auto restore_previous_probe_state = util::fail_guard([&]() {
-      active_hevc_mode = previous_active_hevc_mode;
-      active_av1_mode = previous_active_av1_mode;
-      active_pyrowave_mode = previous_active_pyrowave_mode;
-      last_encoder_probe_supported_ref_frames_invalidation = previous_last_ref_frames_invalidation;
-      last_encoder_probe_supported_yuv444_for_codec = previous_last_yuv444_for_codec;
-    });
+    std::map<encoder_t *, encoder_probe_flags_t> probe_flags;
+    bool amf_retry = false;
+#ifdef _WIN32
+    amf_retry = native_amf_probe_retry_allowed.load(std::memory_order_acquire);
+#endif
 
     auto encoder_list = encoders;
 #if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
@@ -8279,41 +8739,48 @@ namespace video {
 #endif
 
     // Use a local variable for encoder selection during probing so that
-    // chosen_encoder is never null while concurrent capture threads may read it.
+    // capture can keep using the last successful selection until publication.
     encoder_t *new_encoder = nullptr;
     std::optional<platf::adapter_id_t> candidate_probe_adapter;
     std::optional<platf::adapter_id_t> successful_probe_adapter;
+    const auto run_validation = [&](encoder_t &encoder, const bool expect_failure,
+                                    const std::optional<platf::adapter_id_t> &adapter,
+                                    std::optional<platf::adapter_id_t> *observed_adapter) {
+      auto &flags = probe_flags[&encoder];
+      const bool valid = validate_encoder(
+        encoder, expect_failure, adapter, observed_adapter, probe_target.display_name,
+        hevc_mode, av1_mode, shutdown, flags, amf_retry
+      );
+      if (!shutdown) {
+        flags.publish(encoder);
+#ifdef _WIN32
+        native_amf_probe_retry_allowed.store(amf_retry, std::memory_order_release);
+#endif
+      }
+      return valid;
+    };
     const auto validate_probe_encoder = [&](encoder_t &encoder, const bool expect_failure) {
       candidate_probe_adapter.reset();
-      return validate_encoder(
-        encoder,
-        expect_failure,
-        required_adapter,
-        &candidate_probe_adapter,
-        probe_target.display_name
-      );
+      return run_validation(encoder, expect_failure, required_adapter, &candidate_probe_adapter);
     };
-    active_hevc_mode = config::video.hevc_mode;
-    active_av1_mode = config::video.av1_mode;
-    last_encoder_probe_supported_ref_frames_invalidation = false;
-    last_encoder_probe_supported_yuv444_for_codec = {};
 
     auto adjust_encoder_constraints = [&](encoder_t *encoder) {
+      const auto &flags = probe_flags.at(encoder);
       // If we can't satisfy both the encoder and codec requirement, prefer the encoder over codec support
-      if (active_hevc_mode == 3 && !encoder->hevc[encoder_t::DYNAMIC_RANGE]) {
+      if (hevc_mode == 3 && !flags.hevc[encoder_t::DYNAMIC_RANGE]) {
         BOOST_LOG(warning) << "Encoder ["sv << encoder->name << "] does not support HEVC Main10 on this system"sv;
-        active_hevc_mode = 0;
-      } else if (active_hevc_mode == 2 && !encoder->hevc[encoder_t::PASSED]) {
+        hevc_mode = 0;
+      } else if (hevc_mode == 2 && !flags.hevc[encoder_t::PASSED]) {
         BOOST_LOG(warning) << "Encoder ["sv << encoder->name << "] does not support HEVC on this system"sv;
-        active_hevc_mode = 0;
+        hevc_mode = 0;
       }
 
-      if (active_av1_mode == 3 && !encoder->av1[encoder_t::DYNAMIC_RANGE]) {
+      if (av1_mode == 3 && !flags.av1[encoder_t::DYNAMIC_RANGE]) {
         BOOST_LOG(warning) << "Encoder ["sv << encoder->name << "] does not support AV1 Main10 on this system"sv;
-        active_av1_mode = 0;
-      } else if (active_av1_mode == 2 && !encoder->av1[encoder_t::PASSED]) {
+        av1_mode = 0;
+      } else if (av1_mode == 2 && !flags.av1[encoder_t::PASSED]) {
         BOOST_LOG(warning) << "Encoder ["sv << encoder->name << "] does not support AV1 on this system"sv;
-        active_av1_mode = 0;
+        av1_mode = 0;
       }
     };
 
@@ -8324,7 +8791,11 @@ namespace video {
 
         if (encoder->name == config::video.encoder) {
           // Remove the encoder from the list entirely if it fails validation
-          if (!validate_probe_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
+          const bool valid = validate_probe_encoder(*encoder, previous_encoder && previous_encoder != encoder);
+          if (cancelled()) {
+            return std::nullopt;
+          }
+          if (!valid) {
             pos = encoder_list.erase(pos);
             break;
           }
@@ -8360,26 +8831,31 @@ namespace video {
     BOOST_LOG(info) << "// Testing for available encoders, this may generate errors. You can safely ignore those errors. //"sv;
 
     // If we haven't found an encoder yet, but we want one with specific codec support, search for that now.
-    if (new_encoder == nullptr && (active_hevc_mode >= 2 || active_av1_mode >= 2)) {
+    if (new_encoder == nullptr && (hevc_mode >= 2 || av1_mode >= 2)) {
       KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
         auto encoder = *pos;
 
         // Remove the encoder from the list entirely if it fails validation
-        if (!validate_probe_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
+        const bool valid = validate_probe_encoder(*encoder, previous_encoder && previous_encoder != encoder);
+        if (cancelled()) {
+          return std::nullopt;
+        }
+        if (!valid) {
           pos = encoder_list.erase(pos);
           continue;
         }
 
+        const auto &flags = probe_flags.at(encoder);
         // Skip it if it doesn't support the specified codec at all
-        if ((active_hevc_mode >= 2 && !encoder->hevc[encoder_t::PASSED]) ||
-            (active_av1_mode >= 2 && !encoder->av1[encoder_t::PASSED])) {
+        if ((hevc_mode >= 2 && !flags.hevc[encoder_t::PASSED]) ||
+            (av1_mode >= 2 && !flags.av1[encoder_t::PASSED])) {
           pos++;
           continue;
         }
 
         // Skip it if it doesn't support HDR on the specified codec
-        if ((active_hevc_mode == 3 && !encoder->hevc[encoder_t::DYNAMIC_RANGE]) ||
-            (active_av1_mode == 3 && !encoder->av1[encoder_t::DYNAMIC_RANGE])) {
+        if ((hevc_mode == 3 && !flags.hevc[encoder_t::DYNAMIC_RANGE]) ||
+            (av1_mode == 3 && !flags.av1[encoder_t::DYNAMIC_RANGE])) {
           pos++;
           continue;
         }
@@ -8403,7 +8879,11 @@ namespace video {
         // If we've used a previous encoder and it's not this one, we expect this encoder to
         // fail to validate. It will use a slightly different order of checks to more quickly
         // eliminate failing encoders.
-        if (!validate_probe_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
+        const bool valid = validate_probe_encoder(*encoder, previous_encoder && previous_encoder != encoder);
+        if (cancelled()) {
+          return std::nullopt;
+        }
+        if (!valid) {
           pos = encoder_list.erase(pos);
           continue;
         }
@@ -8426,18 +8906,18 @@ namespace video {
     // VA-API is validated too, and used only if it offers everything Vulkan does and more.
     if (new_encoder == &vulkan && config::video.encoder.empty() &&
         std::find(encoder_list.begin(), encoder_list.end(), &vaapi) != encoder_list.end()) {
-      const auto vulkan_offers = encoder_offers(vulkan);
+      const auto vulkan_offers = encoder_offers(probe_flags.at(&vulkan));
       const auto vulkan_lacks = encoder_could_offer(vaapi) & ~vulkan_offers;
       if (vulkan_lacks.any()) {
         BOOST_LOG(info) << "Encoder [vulkan] lacks "sv << describe_encoder_offers(vulkan_lacks)
                         << " on this GPU; checking whether [vaapi] has it"sv;
         if (validate_probe_encoder(vaapi, false)) {
-          const auto vaapi_offers = encoder_offers(vaapi);
+          const auto vaapi_offers = encoder_offers(probe_flags.at(&vaapi));
           if ((vaapi_offers & vulkan_offers) == vulkan_offers && vaapi_offers != vulkan_offers) {
             BOOST_LOG(info) << "Encoder [vaapi] also offers "sv << describe_encoder_offers(vaapi_offers & ~vulkan_offers)
                             << " on this GPU; using [vaapi] instead of [vulkan]"sv;
-            active_hevc_mode = config::video.hevc_mode;
-            active_av1_mode = config::video.av1_mode;
+            hevc_mode = config::video.hevc_mode;
+            av1_mode = config::video.av1_mode;
             adjust_encoder_constraints(&vaapi);
             successful_probe_adapter = candidate_probe_adapter;
             new_encoder = &vaapi;
@@ -8451,6 +8931,9 @@ namespace video {
     }
 #endif
 
+    if (cancelled()) {
+      return std::nullopt;
+    }
     if (new_encoder == nullptr) {
       BOOST_LOG(fatal) << "Unable to initialize a working video encoder during startup."sv;
 #ifdef __APPLE__
@@ -8467,7 +8950,10 @@ namespace video {
       } else {
         BOOST_LOG(fatal) << "Please check the GPU driver and configured encoder."sv;
       }
-      update_probe_cache(cache_key, false, false, false, false, false, false);
+      if (cancelled()) {
+        return std::nullopt;
+      }
+      update_probe_cache(cache_key, {}, false, false, false, false, false);
       return -1;
     }
 
@@ -8476,13 +8962,17 @@ namespace video {
     BOOST_LOG(info);
 
     auto &encoder = *new_encoder;
+    const auto &flags = probe_flags.at(new_encoder);
 
 #ifdef _WIN32
     if (&encoder == &amdvce_experimental && config::video.encoder.empty()) {
       std::optional<platf::adapter_id_t> legacy_adapter;
-      const bool legacy_available = validate_encoder(
+      const bool legacy_available = run_validation(
         amdvce_ffmpeg, true, successful_probe_adapter ? successful_probe_adapter : required_adapter,
-        &legacy_adapter, probe_target.display_name);
+        &legacy_adapter);
+      if (cancelled()) {
+        return std::nullopt;
+      }
       BOOST_LOG(info) << "AMF: native is the automatic default; compatible FFmpeg initialization rollback is "
                       << (legacy_available ? "available"sv : "unavailable"sv);
       if (native_amf_lifecycle_gate.is_quarantined()) {
@@ -8502,59 +8992,63 @@ namespace video {
     }
 #endif
 
-    last_encoder_probe_supported_ref_frames_invalidation = (encoder.flags & REF_FRAMES_INVALIDATION);
-    last_encoder_probe_supported_yuv444_for_codec[0] = encoder.h264[encoder_t::PASSED] &&
-                                                       encoder.h264[encoder_t::YUV444];
-    last_encoder_probe_supported_yuv444_for_codec[1] = encoder.hevc[encoder_t::PASSED] &&
-                                                       encoder.hevc[encoder_t::YUV444];
-    last_encoder_probe_supported_yuv444_for_codec[2] = encoder.av1[encoder_t::PASSED] &&
-                                                       encoder.av1[encoder_t::YUV444];
+    const std::array<bool, 3> yuv444_for_codec {
+      flags.h264[encoder_t::PASSED] && flags.h264[encoder_t::YUV444],
+      flags.hevc[encoder_t::PASSED] && flags.hevc[encoder_t::YUV444],
+      flags.av1[encoder_t::PASSED] && flags.av1[encoder_t::YUV444],
+    };
 
     BOOST_LOG(debug) << "------  h264 ------"sv;
     for (int x = 0; x < encoder_t::MAX_FLAGS; ++x) {
       auto flag = (encoder_t::flag_e) x;
-      BOOST_LOG(debug) << encoder_t::from_flag(flag) << (encoder.h264[flag] ? ": supported"sv : ": unsupported"sv);
+      BOOST_LOG(debug) << encoder_t::from_flag(flag) << (flags.h264[flag] ? ": supported"sv : ": unsupported"sv);
     }
     BOOST_LOG(debug) << "-------------------"sv;
     BOOST_LOG(info) << "Found H.264 encoder: "sv << encoder.h264.name << " ["sv << encoder.name << ']';
 
-    if (encoder.hevc[encoder_t::PASSED]) {
+    if (flags.hevc[encoder_t::PASSED]) {
       BOOST_LOG(debug) << "------  hevc ------"sv;
       for (int x = 0; x < encoder_t::MAX_FLAGS; ++x) {
         auto flag = (encoder_t::flag_e) x;
-        BOOST_LOG(debug) << encoder_t::from_flag(flag) << (encoder.hevc[flag] ? ": supported"sv : ": unsupported"sv);
+        BOOST_LOG(debug) << encoder_t::from_flag(flag) << (flags.hevc[flag] ? ": supported"sv : ": unsupported"sv);
       }
       BOOST_LOG(debug) << "-------------------"sv;
 
       BOOST_LOG(info) << "Found HEVC encoder: "sv << encoder.hevc.name << " ["sv << encoder.name << ']';
     }
 
-    if (encoder.av1[encoder_t::PASSED]) {
+    if (flags.av1[encoder_t::PASSED]) {
       BOOST_LOG(debug) << "------  av1 ------"sv;
       for (int x = 0; x < encoder_t::MAX_FLAGS; ++x) {
         auto flag = (encoder_t::flag_e) x;
-        BOOST_LOG(debug) << encoder_t::from_flag(flag) << (encoder.av1[flag] ? ": supported"sv : ": unsupported"sv);
+        BOOST_LOG(debug) << encoder_t::from_flag(flag) << (flags.av1[flag] ? ": supported"sv : ": unsupported"sv);
       }
       BOOST_LOG(debug) << "-------------------"sv;
 
       BOOST_LOG(info) << "Found AV1 encoder: "sv << encoder.av1.name << " ["sv << encoder.name << ']';
     }
 
-    if (active_hevc_mode == 0) {
-      active_hevc_mode = encoder.hevc[encoder_t::PASSED] ? (encoder.hevc[encoder_t::DYNAMIC_RANGE] ? 3 : 2) : 1;
+    if (hevc_mode == 0) {
+      hevc_mode = flags.hevc[encoder_t::PASSED] ? (flags.hevc[encoder_t::DYNAMIC_RANGE] ? 3 : 2) : 1;
     }
 
-    if (active_av1_mode == 0) {
-      active_av1_mode = encoder.av1[encoder_t::PASSED] ? (encoder.av1[encoder_t::DYNAMIC_RANGE] ? 3 : 2) : 1;
+    if (av1_mode == 0) {
+      av1_mode = flags.av1[encoder_t::PASSED] ? (flags.av1[encoder_t::DYNAMIC_RANGE] ? 3 : 2) : 1;
     }
 
     // PyroWave does not use the selected encoder, only the capture adapter it validated on.
-    active_pyrowave_mode = probe_pyrowave(successful_probe_adapter ? successful_probe_adapter : required_adapter);
+    if (cancelled()) {
+      return std::nullopt;
+    }
+    const int pyrowave_mode = probe_pyrowave(successful_probe_adapter ? successful_probe_adapter : required_adapter);
+    if (cancelled()) {
+      return std::nullopt;
+    }
 
-    const bool hevc_passed = encoder.hevc[encoder_t::PASSED];
-    const bool hevc_hdr_supported = encoder.hevc[encoder_t::DYNAMIC_RANGE];
-    const bool av1_passed = encoder.av1[encoder_t::PASSED];
-    const bool av1_hdr_supported = encoder.av1[encoder_t::DYNAMIC_RANGE];
+    const bool hevc_passed = flags.hevc[encoder_t::PASSED];
+    const bool hevc_hdr_supported = flags.hevc[encoder_t::DYNAMIC_RANGE];
+    const bool av1_passed = flags.av1[encoder_t::PASSED];
+    const bool av1_hdr_supported = flags.av1[encoder_t::DYNAMIC_RANGE];
     const bool cache_hdr_supported = hevc_hdr_supported || av1_hdr_supported;
     auto successful_cache_key = cache_key;
 #ifdef _WIN32
@@ -8587,7 +9081,10 @@ namespace video {
       if (required_adapter) {
         BOOST_LOG(error)
           << "Encoder validation did not produce an observed adapter matching its required adapter; refusing to publish or cache its selection.";
-        update_probe_cache(cache_key, false, false, false, false, false, false);
+        if (cancelled()) {
+          return std::nullopt;
+        }
+        update_probe_cache(cache_key, {}, false, false, false, false, false);
         return -1;
       }
       successful_cache_key.adapter_identity = "unresolved-actual-probe-adapter";
@@ -8600,14 +9097,37 @@ namespace video {
     }
 #endif
     const advertised_encoder_capabilities_t successful_capabilities {
-      .hevc_mode = active_hevc_mode,
-      .av1_mode = active_av1_mode,
-      .pyrowave_mode = active_pyrowave_mode.load(),
-      .yuv444_for_codec = last_encoder_probe_supported_yuv444_for_codec,
+      .hevc_mode = hevc_mode,
+      .av1_mode = av1_mode,
+      .pyrowave_mode = pyrowave_mode,
+      .yuv444_for_codec = yuv444_for_codec,
     };
+    if (cancelled()) {
+      return std::nullopt;
+    }
+    if (shutdown) {
+      for (const auto &[candidate, candidate_flags] : probe_flags) {
+        candidate_flags.publish(*candidate);
+      }
+#ifdef _WIN32
+      native_amf_probe_retry_allowed.store(amf_retry, std::memory_order_release);
+#endif
+    }
+    active_hevc_mode = hevc_mode;
+    active_av1_mode = av1_mode;
+    active_pyrowave_mode = pyrowave_mode;
+    last_encoder_probe_supported_ref_frames_invalidation = (encoder.flags & REF_FRAMES_INVALIDATION);
+    last_encoder_probe_supported_yuv444_for_codec = yuv444_for_codec;
+    encoder_selection_t selection {.encoder = new_encoder, .adapter = successful_probe_adapter, .flags = flags};
+#ifdef _WIN32
+    selection.retry_native_amf = amf_retry;
+    if (const auto legacy = probe_flags.find(&amdvce_ffmpeg); legacy != probe_flags.end()) {
+      selection.legacy_amf_flags = legacy->second;
+    }
+#endif
     update_probe_cache(
       successful_cache_key,
-      true,
+      selection,
       cache_hdr_supported,
       hevc_passed,
       hevc_hdr_supported,
@@ -8615,10 +9135,6 @@ namespace video {
       av1_hdr_supported,
       successful_capabilities
     );
-    // Publish the new encoder only after the probe has fully succeeded,
-    // so concurrent capture threads never observe a null chosen_encoder.
-    chosen_encoder = new_encoder;
-    restore_previous_probe_state.disable();
     save_active_probe(
       successful_cache_key,
       cache_hdr_supported,
@@ -8627,9 +9143,13 @@ namespace video {
       av1_passed,
       av1_hdr_supported,
       successful_capabilities,
-      new_encoder
+      selection
     );
     return 0;
+  }
+
+  int probe_encoders() {
+    return probe_encoders_impl(nullptr).value_or(-1);
   }
 
   void probe_own_screen_encoder() {
@@ -8887,11 +9407,17 @@ namespace video {
 #endif
 
   int start_capture_async(capture_thread_async_ctx_t &capture_thread_ctx) {
-    return start_capture_async_with(capture_thread_ctx, chosen_encoder);
+    return start_capture_async_with(capture_thread_ctx, nullptr);
   }
 
+  // Phase Desk Host: `encoder` is the stream's own encoder when that is not the active one
+  // (nullptr: the active one).
   int start_capture_async_with(capture_thread_async_ctx_t &capture_thread_ctx, const encoder_t *encoder) {
-    capture_thread_ctx.encoder_p = encoder;
+    capture_thread_ctx.selection = current_encoder_selection();
+    if (encoder && encoder != capture_thread_ctx.selection.encoder) {
+      capture_thread_ctx.selection = selection_for_encoder(*encoder);
+    }
+    if (!capture_thread_ctx.selection.encoder) return -1;
     capture_thread_ctx.reinit_event.reset();
 
     capture_thread_ctx.capture_ctx_queue = std::make_shared<safe::queue_t<capture_ctx_t>>(30);
@@ -8901,7 +9427,8 @@ namespace video {
       capture_thread_ctx.capture_ctx_queue,
       std::ref(capture_thread_ctx.display_wp),
       std::ref(capture_thread_ctx.reinit_event),
-      std::ref(*capture_thread_ctx.encoder_p)
+      std::cref(*capture_thread_ctx.selection.encoder),
+      capture_thread_ctx.selection.adapter
     };
 
     return 0;

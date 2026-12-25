@@ -84,25 +84,11 @@ static const u64 vkms_format_modifiers[] = {
 	DRM_FORMAT_MOD_INVALID,
 };
 
-/*
- * Cursor planes take linear buffers only. The cursor image is small and the
- * host reads it with the CPU to draw it into the stream (and to see whether an
- * app has hidden the pointer); a block-linear cursor buffer cannot be read that
- * way. KWin copies the cursor into a linear buffer for this plane.
- */
-static const u64 vkms_cursor_format_modifiers[] = {
-	DRM_FORMAT_MOD_LINEAR,
-	DRM_FORMAT_MOD_INVALID,
-};
-
 static bool vkms_format_mod_supported(struct drm_plane *plane, u32 format,
 				      u64 modifier)
 {
 	if (modifier == DRM_FORMAT_MOD_LINEAR)
 		return true;
-
-	if (plane->type == DRM_PLANE_TYPE_CURSOR)
-		return false;
 
 	switch (modifier) {
 	case DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 2, 6, 5):
@@ -181,7 +167,6 @@ static void vkms_plane_destroy_state(struct drm_plane *plane,
 	kfree(vkms_state);
 }
 
-#if VIBESHINE_DRM_HAS_SHADOW_PLANE_RESET
 static void vkms_plane_reset(struct drm_plane *plane)
 {
 	struct vkms_plane_state *vkms_state;
@@ -199,32 +184,11 @@ static void vkms_plane_reset(struct drm_plane *plane)
 
 	__drm_gem_reset_shadow_plane(plane, &vkms_state->base);
 }
-#else
-/* Linux 7.4+: the core destroys the previous state and installs the one returned here. */
-static struct drm_plane_state *vkms_plane_create_state(struct drm_plane *plane)
-{
-	struct vkms_plane_state *vkms_state;
-
-	vkms_state = kzalloc_obj(*vkms_state);
-	if (!vkms_state) {
-		DRM_ERROR("Cannot allocate vkms_plane_state\n");
-		return ERR_PTR(-ENOMEM);
-	}
-
-	__drm_gem_shadow_plane_state_init(plane, &vkms_state->base);
-
-	return &vkms_state->base.base;
-}
-#endif
 
 static const struct drm_plane_funcs vkms_plane_funcs = {
 	.update_plane		= drm_atomic_helper_update_plane,
 	.disable_plane		= drm_atomic_helper_disable_plane,
-#if VIBESHINE_DRM_HAS_SHADOW_PLANE_RESET
 	.reset			= vkms_plane_reset,
-#else
-	.atomic_create_state	= vkms_plane_create_state,
-#endif
 	.atomic_duplicate_state = vkms_plane_duplicate_state,
 	.atomic_destroy_state	= vkms_plane_destroy_state,
 	.format_mod_supported	= vkms_format_mod_supported,
@@ -362,8 +326,7 @@ struct vkms_plane *vkms_plane_init(struct vkms_device *vkmsdev,
 	plane = drmm_universal_plane_alloc(dev, struct vkms_plane, base, 0,
 					   &vkms_plane_funcs,
 					   vkms_formats, ARRAY_SIZE(vkms_formats),
-					   vkms_config_plane_get_type(plane_cfg) == DRM_PLANE_TYPE_CURSOR ?
-						   vkms_cursor_format_modifiers : vkms_format_modifiers,
+					   vkms_format_modifiers,
 					   vkms_config_plane_get_type(plane_cfg),
 					   NULL);
 	if (IS_ERR(plane))

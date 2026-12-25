@@ -892,8 +892,12 @@ controller of another client. This option does not create or redirect controller
             <br>
             <br>
             On macOS, a pen is posted as a tablet device, so apps that read pressure, tilt, and the eraser
-            see them. macOS has no public way to inject multi-touch, so a tap clicks, one or two fingers
-            scroll, and holding a finger before moving it drags. This needs the same Accessibility permission as mouse and keyboard input.
+            see them. Fingers are emulated by default: a tap clicks, one or two fingers scroll, and
+            holding a finger before moving it drags. This needs the same Accessibility permission as mouse and keyboard input.
+            <br>
+            <br>
+            On macOS 27 and later, fingers can reach the Mac as a real touchscreen instead. That needs a build
+            you sign yourself with a capability from Apple, and a Moonlight client that sends native touch. See [Direct touch on macOS 27](macos_touch.md).
         </td>
     </tr>
     <tr>
@@ -1181,20 +1185,19 @@ dualsense_haptics_gain = 1.5
     <tr><td>Example</td><td colspan="2"><code>audio_format = ac3</code></td></tr>
 </table>
 
-### high_quality_audio
+For AC-3 and E-AC-3, the client requests the audio quality for each stream using
+`x-nv-audio.surround.AudioQuality`. The requested quality selects the Dolby bitrate:
 
-<table>
-    <tr>
-        <td>Description</td>
-        <td colspan="2">
-            When AC-3 or E-AC-3 is accepted by the client, selects a higher Dolby bitrate at the cost of increased
-            network bandwidth. Stereo uses 128 kbit/s by default or 192 kbit/s with high quality; AC-3 5.1 uses
-            384 or 640 kbit/s; E-AC-3 5.1 uses 192 or 384 kbit/s. This setting has no effect when Opus is selected.
-        </td>
-    </tr>
-    <tr><td>Default</td><td colspan="2"><code>disabled</code></td></tr>
-    <tr><td>Example</td><td colspan="2"><code>high_quality_audio = enabled</code></td></tr>
-</table>
+| Format | Standard quality | High quality |
+| --- | ---: | ---: |
+| AC-3 or E-AC-3 stereo | 128 kbit/s | 192 kbit/s |
+| AC-3 5.1 | 384 kbit/s | 640 kbit/s |
+| E-AC-3 5.1 | 192 kbit/s | 384 kbit/s |
+
+**Upgrading:** Remove `high_quality_audio` from the host configuration. Vibepollo ignores
+this setting. If you previously used `high_quality_audio = enabled`, select high audio
+quality on the client if it offers that choice. A client requesting standard quality
+(`AudioQuality=0`) now receives 128 kbit/s for stereo AC-3 even if the old setting is enabled.
 
 ### install_steam_audio_drivers
 
@@ -1459,6 +1462,12 @@ An explicit request fails with a client-visible error when the producer cannot c
         <td>Description</td>
         <td colspan="2">
             Select which display Phase Desk Host should prepare before streaming. When set to one of the virtual options, Phase Desk Host will manage a virtual display instead of relying on your physical monitor.
+            On Windows, a video session that fails actual capture initialization because its display is unavailable
+            retries with a dedicated exclusive virtual display, including when this setting is <code>disabled</code>.
+            This recovery overrides an unavailable physical-output selection for that session. Missing or unknown
+            topology alone does not create a display. Temporary encoder-probe displays are limited to startup;
+            later discovery and capability requests do not create them. Encoder, access, and IPC failures do not
+            authorize automatic display creation.
         </td>
     </tr>
     <tr>
@@ -1582,7 +1591,7 @@ An explicit request fails with a client-visible error when the producer cannot c
     <tr>
         <td rowspan="5">Choices</td>
         <td>exclusive</td>
-        <td>Deactivate every other monitor so only the virtual display remains visible. On Windows with the Vibeshine Display Driver, if a monitor connects or disconnects during the stream and Windows switches another monitor back on, Vibeshine switches it off again.</td>
+        <td>Deactivate every other monitor so only the virtual display remains visible.</td>
     </tr>
     <tr>
         <td>extended</td>
@@ -1607,18 +1616,20 @@ relative monitor arrangement. Per-client directions can be saved under
 **Devices → Arrange client displays**. The editor supports left, right, above, below,
 alignment and gap, plus **Preserve / manual**. A saved direction or explicit
 manual rule takes precedence over isolated positioning for that client.
-`dd_configuration_option = verify_only` verifies the existing extended target
-and preserves topology and positions; use an automatic preparation option to
-apply a saved direction. Shared displays use the application layout.
+
+With inherited Windows display preparation, the virtual layout can apply
+a saved direction even when the global setting is Verify Only. An explicit
+paired-client Verify Only override on an extended target preserves the existing
+topology and positions. Shared displays use the application layout.
 
 ### virtual_display_max_clients
 
-Maximum paired-client identities that may own virtual displays at once, from
-`1` to `8`. The default is `4`; set `virtual_display_max_clients = 6` to allow
-six clients. Normal game streams and Remote Monitor share one slot when they
-belong to the same paired client. Retained or retryable displays still own a
-slot until explicitly released. Lowering the setting does not unplug existing
-owners; it prevents new identities until usage falls below the limit.
+Maximum managed virtual screens at once, from `1` to `8`. The default is `4`.
+Normal game streams and the first Remote Monitor screen share a slot when they
+belong to the same paired client. Each extra Remote Monitor screen uses another
+slot. Retained or retryable displays still use a slot until released. When the
+limit is lowered, existing screens keep their slots and new screens wait for
+capacity.
 
 The Windows driver supports eight temporary per-client displays, independently
 of the permanent-display setting. Linux also clamps this limit to configured
@@ -1658,12 +1669,18 @@ limit. Arbitrarily many displays are not supported.
 
 ### Remote Monitor display policy
 
-Remote Monitor uses one stable private virtual display per paired client on
-Windows and Linux. Its display extends the current desktop through the topology
-coordinator. A normal per-client game and Remote Monitor from the same paired
-client share that display identity and release their ownership independently.
-The Remote Monitor disconnect settings below determine whether its display is
-retained for Resume after the stream ends.
+On Windows and Linux, the built-in **Remote Monitor** extends the current
+desktop with a private virtual display. To stream another screen on the same
+workstation, open a second Moonlight window, choose the same paired host, and
+launch **Remote Monitor** again. Vibepollo resumes an available retained screen
+first, or adds a display when the existing screens are already streaming. Each
+window shows a separate host display. Running several windows at once requires
+client support for unique streaming session IDs. **Disconnect Monitor** ends all
+Remote Monitor screens for that pairing.
+
+A normal per-client game and the first Remote Monitor screen share their display
+identity and release their ownership independently. The disconnect settings
+below determine whether each screen is retained when its stream ends.
 
 Set placement, gap, alignment, and primary status under **Devices → Arrange client
 displays** in the v2 interface. Selecting a physical display as a layout anchor
@@ -1800,11 +1817,11 @@ this option to replace the running app immediately. The default is `true`.
     <tr>
         <td rowspan="5">Choices</td>
         <td>disabled</td>
-        <td>Perform no additional configuration (disables all `dd_` configuration options).</td>
+        <td>Skip display automation. On Windows, an explicit virtual display choice can still apply its layout when this setting is inherited.</td>
     </tr>
     <tr>
         <td>verify_only</td>
-        <td>Verify that display is active only (this is a mandatory step without any extra steps to verify display state).</td>
+        <td>Verify that the display is active. Windows virtual displays can still apply their layout when this setting is inherited.</td>
     </tr>
     <tr>
         <td>ensure_active</td>
@@ -1822,11 +1839,13 @@ this option to replace the running app immediately. The default is `true`.
 
 Display preparation follows Client → Application → Global precedence. A client's
 `dd_configuration_option` override wins over the application's dedicated or generic
-preparation setting. A virtual-display selection or layout at a higher level can
-use its normal virtual layout preparation despite inherited `verify_only`.
-An explicit `verify_only` at the same or a higher level remains authoritative.
-These overrides are temporary for the session. If virtual-display creation falls
-back to a physical output, the virtual-only promotion is not applied.
+preparation setting. On Windows, the selected virtual layout can activate or
+promote the virtual display when it inherits the global Verify Only setting.
+An explicit virtual choice can also apply its layout when global automation is
+disabled. A paired-client Verify Only override still takes precedence over an
+app layout, and a per-client or per-app Disabled override still disables display
+preparation. These overrides apply only to the session. A physical fallback
+keeps its own display preparation.
 
 ### dd_resolution_option
 
@@ -2102,8 +2121,7 @@ dd_remove_virtual_display_after_restore = disabled
         <td>Description</td>
         <td colspan="2">
             Engine used to apply and restore display settings.
-            In automatic mode the new v2 state-machine engine runs on pre-release builds only;
-            stable releases keep the legacy engine unless you opt in with @code{}v2@endcode.
+            Automatic mode uses v2 on all builds. Select @code{}legacy@endcode to opt into the legacy engine.
             @note{Applies to Windows only.}
         </td>
     </tr>
@@ -2118,7 +2136,7 @@ dd_remove_virtual_display_after_restore = disabled
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            dd_display_helper_engine = v2
+            dd_display_helper_engine = legacy
             @endcode</td>
     </tr>
 </table>
@@ -3197,8 +3215,8 @@ PyroWave is unchanged. Example: `pacing_group_demand_limit = true`.
             and a value greater than 0, and adds at least 2 error correcting packets when the critical data
             and parity fit in one FEC block. Length-prefixed frames and unaligned record frames receive no
             parity; see [PyroWave protocol](pyrowave-protocol.md) for the packet-size requirements.
-            With record framing and a value greater than 0, encoded image size
-            is capped at the encoder bitrate divided by negotiated FPS. At sustained frame rates below negotiated FPS,
+            With record framing and a value greater than 0, the host budgets one frame at the
+            negotiated FPS, then reserves whole packets for headers and critical parity before encoding. At sustained frame rates below negotiated FPS,
             mostly unchanged pictures also receive adaptive protection for finer detail, using only unused
             bitrate and available FEC block space. Detail parity follows the cadence shortfall, up to 50%,
             independently of this setting's critical-packet rate. This targets flicker caused by packet loss;
@@ -3391,6 +3409,31 @@ PyroWave is unchanged. Example: `pacing_group_demand_limit = true`.
         <td>Example</td>
         <td colspan="2">@code{}
             pyrowave = disabled
+            @endcode</td>
+    </tr>
+</table>
+
+### pyrowave_high_priority
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Requests HIGH global priority for the Windows and Linux PyroWave Vulkan encode queue.
+            If the driver lacks support or refuses the request, the host uses MEDIUM.
+            The session log reports the requested and effective priority.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            pyrowave_high_priority = disabled
             @endcode</td>
     </tr>
 </table>
@@ -5195,6 +5238,16 @@ cannot accidentally exclude a different app. Example:
 Steam compatibility/runtime/tool manifests are also excluded by default based
 on their manifest type and known runtime IDs. Set `steam_include_tools = true`
 to import those records intentionally.
+
+### steam_big_picture_on_stream
+
+On Windows and Linux desktop hosts, open Steam Big Picture before launching
+a synchronized game through Steam. Ending the app session exits Big Picture
+even if it was already open. A resumable disconnect leaves Big Picture open.
+This setting applies to Steam-mediated launches. Linux direct launches and
+SteamOS Gaming Mode keep their normal behavior.
+
+Default: disabled.
 
 ### steam_include_tools
 

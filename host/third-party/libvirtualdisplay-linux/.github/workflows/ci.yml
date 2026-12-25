@@ -1,0 +1,164 @@
+---
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  linux-tests:
+    name: Linux Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes libdrm-dev
+
+      - name: Configure
+        run: cmake -S . -B build-linux -G Ninja -DBUILD_TESTS=ON
+
+      - name: Build tests
+        run: cmake --build build-linux --target test_libvirtualdisplay --parallel 2
+
+      - name: Run tests
+        run: ctest --test-dir build-linux --output-on-failure -j2
+
+  unit-tests:
+    name: Unit Tests
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DBUILD_TESTS=ON
+
+      - name: Build tests
+        run: cmake --build build --target test_libvirtualdisplay --parallel
+
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
+  windows-package:
+    name: Windows Package
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install WDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $defaultKitRoot = 'C:\Program Files (x86)\Windows Kits\10\'
+
+          function Find-UsableSdkVersion($root) {
+            if ([string]::IsNullOrWhiteSpace($root) -or -not (Test-Path (Join-Path $root 'Lib'))) {
+              return $null
+            }
+            $versions = Get-ChildItem (Join-Path $root 'Lib') -Directory |
+              Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
+              Sort-Object { [version]$_.Name } -Descending |
+              Select-Object -ExpandProperty Name
+
+            foreach ($version in $versions) {
+              $required = @(
+                Join-Path $root 'Include\wdf\umdf\2.25'
+                Join-Path $root 'Lib\wdf\umdf\x64\2.25\WdfDriverStubUm.lib'
+                Join-Path $root "Lib\$version\um\x64\iddcx\1.10\IddCxStub.lib"
+              )
+              if (($required | Where-Object { -not (Test-Path $_) }).Count -eq 0) {
+                return $version
+              }
+            }
+            return $null
+          }
+
+          $kitRoot = if ($env:WindowsSdkDir) { $env:WindowsSdkDir } else { $defaultKitRoot }
+          $sdkVersion = Find-UsableSdkVersion $kitRoot
+          if (-not $sdkVersion -and $kitRoot -ne $defaultKitRoot) {
+            $kitRoot = $defaultKitRoot
+            $sdkVersion = Find-UsableSdkVersion $kitRoot
+          }
+          if (-not $sdkVersion) {
+            winget install --id Microsoft.WindowsWDK.10.0.26100 --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+            $kitRoot = $defaultKitRoot
+            $sdkVersion = Find-UsableSdkVersion $kitRoot
+          }
+          if (-not $sdkVersion) {
+            throw 'Unable to find a WDK/SDK version with required WDF and IddCx files.'
+          }
+          "WindowsSdkDir=$kitRoot" >> $env:GITHUB_ENV
+          "WindowsSDKVersion=$sdkVersion" >> $env:GITHUB_ENV
+
+      - name: Verify WDK paths
+        shell: pwsh
+        run: |
+          $defaultKitRoot = 'C:\Program Files (x86)\Windows Kits\10\'
+          $kitRoot = if ($env:WindowsSdkDir) { $env:WindowsSdkDir } else { $defaultKitRoot }
+          $sdkVersion = if ($env:WindowsSDKVersion) { $env:WindowsSDKVersion.TrimEnd('\') } else {
+            Get-ChildItem (Join-Path $defaultKitRoot 'Lib') -Directory |
+              Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
+              Sort-Object Name -Descending |
+              Select-Object -First 1 -ExpandProperty Name
+          }
+          $iddcxPath = "Lib\$sdkVersion\um\x64\iddcx\1.10\IddCxStub.lib"
+          if (-not (Test-Path (Join-Path $kitRoot $iddcxPath)) -and
+              (Test-Path (Join-Path $defaultKitRoot $iddcxPath))) {
+            $kitRoot = $defaultKitRoot
+          }
+          $required = @(
+            Join-Path $kitRoot 'Include\wdf\umdf\2.25'
+            Join-Path $kitRoot 'Lib\wdf\umdf\x64\2.25\WdfDriverStubUm.lib'
+            Join-Path $kitRoot $iddcxPath
+          )
+          foreach ($path in $required) {
+            if (-not (Test-Path $path)) {
+              throw "Required WDK path is missing: $path"
+            }
+          }
+
+      - name: Configure
+        run: >
+          cmake -S . -B build-driver -G Ninja
+          -DBUILD_TESTS=OFF
+          -DBUILD_SUNSHINE_VIRTUAL_DISPLAY_DRIVER=ON
+          -DBUILD_VIRTUALDISPLAY_TOOLS=ON
+          -DBUILD_VIRTUALDISPLAY_PROBE=ON
+
+      - name: Build package
+        run: cmake --build build-driver --target package --parallel
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libvirtualdisplay-windows-x64
+          path: build-driver/libvirtualdisplay-*-windows-x64.zip
+          if-no-files-found: error

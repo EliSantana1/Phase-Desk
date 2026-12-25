@@ -19,7 +19,7 @@ Item {
         if (typeof pdSessionVd !== "undefined" && pdSessionVd >= 0) session.setVirtualDisplayRequest(pdSessionVd)
         if (typeof pdSessionResume !== "undefined" && pdSessionResume) session.setForceResume(true)
         var component = Qt.createComponent("StreamSegue.qml")
-        var segue = component.createObject(stackView, {
+        stackView.push(component, {
             "appName": appName,
             "session": session,
             // The cover and its blurred background, as a launch from the host page has them.
@@ -27,7 +27,6 @@ Item {
             "isResume": isResume,
             "quitAfter": true
         })
-        stackView.push(segue)
     }
 
     // A session window tells the main window, whose card shows it; this window then closes.
@@ -55,9 +54,9 @@ Item {
     }
 
     StackView.onActivated: {
-        if (!launcher.isExecuted()) {
-            // (toolbar removed in 3.0 redesign)
+        // (toolbar removed in 3.0 redesign)
 
+        if (!launcher.isExecuted()) {
             launcher.searchingComputer.connect(onSearchingComputer)
             launcher.searchingApp.connect(onSearchingApp)
             launcher.sessionCreated.connect(onSessionCreated)
@@ -101,9 +100,8 @@ Item {
         property string appName : ""
 
         function quitApp() {
-            var component = Qt.createComponent("QuitSegue.qml")
-            var params = {"appName": appName, "quitRunningAppFn": function() { launcher.quitRunningApp() }}
-            stackView.push(component.createObject(stackView, params))
+            stageLabel.text = qsTranslate("QuitSegue", "Quitting %1...").arg(appName)
+            launcher.quitRunningApp()
         }
 
         onAccepted: quitApp()

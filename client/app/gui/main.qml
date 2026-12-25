@@ -345,16 +345,19 @@ ApplicationWindow {
             window.showFullScreen()
         }
 
-        // Display any modal dialogs for configuration warnings
         if (isGuiLaunch) {
-            // (The "wrong architecture" prompt that opened here on an ARM64 machine was removed
-            //  in 6.3.1. It told the user to download the ARM64 build and opened Moonlight's
-            //  release page: StreamLight publishes an x64 installer only, so the build it named
-            //  does not exist and the page it opened was another product's.)
+            // Display any modal dialogs for configuration warnings
+            if (StreamingPreferences.configurationWarnings) {
+                // (The "wrong architecture" prompt that opened here on an ARM64 machine was
+                //  removed in 6.3.1: it named a build and opened a page of another product.)
 
-            // Hardware acceleration and unmapped gamepads are checked asynchronously
-            SystemProperties.hasHardwareAccelerationChanged.connect(hasHardwareAccelerationChanged)
-            SystemProperties.unmappedGamepadsChanged.connect(hasUnmappedGamepadsChanged)
+                // Hardware acceleration and unmapped gamepads are checked asynchronously
+                SystemProperties.hasHardwareAccelerationChanged.connect(hasHardwareAccelerationChanged)
+                SystemProperties.unmappedGamepadsChanged.connect(hasUnmappedGamepadsChanged)
+            }
+
+            // We still need to load the remaining properties even if config warnings are disabled,
+            // since some of them are used by the SettingsView to enable/disable certain options.
             SystemProperties.startAsyncLoad()
         }
 
@@ -370,12 +373,7 @@ ApplicationWindow {
 
     function hasHardwareAccelerationChanged() {
         if (!SystemProperties.hasHardwareAcceleration && StreamingPreferences.videoDecoderSelection !== StreamingPreferences.VDS_FORCE_SOFTWARE) {
-            if (SystemProperties.isRunningXWayland) {
-                xWaylandDialog.open()
-            }
-            else {
-                noHwDecoderDialog.open()
-            }
+            noHwDecoderDialog.open()
         }
     }
 
@@ -390,6 +388,10 @@ ApplicationWindow {
     }
 
     function goBack() {
+        if (stackView.busy) {
+            return
+        }
+
         stackView.pop()
     }
 
@@ -460,6 +462,10 @@ ApplicationWindow {
         }
 
         Keys.onEscapePressed: {
+            if (!toolBar.visible || stackView.busy) {
+                return
+            }
+
             if (depth > 1) {
                 goBack()
             }
@@ -469,6 +475,10 @@ ApplicationWindow {
         }
 
         Keys.onBackPressed: {
+            if (!toolBar.visible || stackView.busy) {
+                return
+            }
+
             if (depth > 1) {
                 goBack()
             }

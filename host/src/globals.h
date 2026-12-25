@@ -59,4 +59,10 @@ namespace mail {
   MAIL(encoder_start_failed);  // Phase Desk Host: the encoder could not start this stream
 #undef MAIL
 
+  // The main loop and HTTP teardown both view this process event without
+  // consuming it. Session-local shutdown events are independent.
+  inline safe::mail_raw_t::event_t<bool> process_shutdown_event() {
+    return man ? man->event<bool>(shutdown) : nullptr;
+  }
+
 }  // namespace mail

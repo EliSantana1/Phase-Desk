@@ -1,3 +1,5 @@
+#pragma once
+
 #include "backend/computermanager.h"
 #include "streaming/session.h"
 
@@ -5,6 +7,7 @@
 #include <QTimer>
 #include <QHash>
 #include <QVariantMap>
+#include <QVector>
 
 class ComputerModel : public QAbstractListModel
 {
@@ -61,7 +64,8 @@ class ComputerModel : public QAbstractListModel
         VirtualDisplayRole, // the host can create a virtual display for a session
         VirtualDisplayReasonRole, // why it can't ("linux-driver-not-built", …; "" unknown)
         VirtualDisplayDetailRole, // what goes with the reason (the host's kernel release)
-        HostUpdateRole      // Phase Desk Host there can update itself to this version ("" none or ignored)
+        HostUpdateRole,     // Phase Desk Host there can update itself to this version ("" none or ignored)
+        UuidRole
     };
 
 public:
@@ -95,6 +99,7 @@ public:
     Q_INVOKABLE QString detailsAt(int computerIndex) const;
 
     Q_INVOKABLE void deleteComputer(int computerIndex);
+    void deleteComputer(QString uuid);
 
     Q_INVOKABLE QString generatePinString();
 
@@ -106,6 +111,7 @@ public:
 
     Q_INVOKABLE void wakeComputer(int computerIndex);
 
+    void renameComputer(QString uuid, QString name);
     Q_INVOKABLE void renameComputer(int computerIndex, QString name);
 
 
@@ -214,15 +220,15 @@ signals:
     void layoutRevisionChanged();
 
 private slots:
-    void handleComputerStateChanged(NvComputer* computer);
+    void handleComputerStateChanged(QSharedPointer<NvComputer> computer);
 
-    void handlePairingCompleted(NvComputer* computer, QString error);
+    void handlePairingCompleted(QSharedPointer<NvComputer> computer, QString error);
 
 private:
     void bumpLayoutRevision();
 
 
-    QVector<NvComputer*> m_Computers;
+    QVector<QSharedPointer<NvComputer>> m_Computers;
     // Host updates ignored on this device: computer uuid -> version ([hostUpdateIgnored]).
     QHash<QString, QString> m_IgnoredHostUpdates;
     int m_LayoutRevision = 0;
@@ -230,4 +236,5 @@ private:
     // so a theme change repaints every card.
     bool m_StageLight = false;
     ComputerManager* m_ComputerManager;
+    QString m_PairingComputerUuid;
 };

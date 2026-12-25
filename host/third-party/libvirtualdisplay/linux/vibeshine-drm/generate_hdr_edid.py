@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate Phase Desk's deterministic HDR10 virtual-monitor EDID header."""
+"""Generate Vibeshine's deterministic HDR10 virtual-monitor EDID header."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def build_edid() -> bytes:
     # panel and cause compositors to infer surprising scale factors.
     base[66:69] = bytes((0x58, 0x54, 0x21))
     base[84:87] = bytes((0x58, 0x54, 0x21))
-    base[113:126] = b"Phase Desk\n  "
+    base[113:126] = b"Vibeshine HDR"
     base[126] = 1
     checksum(base)
 

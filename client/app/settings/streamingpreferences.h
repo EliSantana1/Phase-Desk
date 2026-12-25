@@ -4,7 +4,7 @@
 #include <QVariantMap>
 #include <QVector>
 #include <QObject>
-#include <QRect>
+#include <QSize>
 #include <QQmlEngine>
 
 class QWindow;

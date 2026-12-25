@@ -219,7 +219,6 @@ static void vkms_atomic_crtc_destroy_state(struct drm_crtc *crtc,
 	kfree(vkms_state);
 }
 
-#if VIBESHINE_DRM_HAS_CRTC_RESET
 static void vkms_atomic_crtc_reset(struct drm_crtc *crtc)
 {
 	struct vkms_crtc_state *vkms_state = kzalloc_obj(*vkms_state);
@@ -233,21 +232,6 @@ static void vkms_atomic_crtc_reset(struct drm_crtc *crtc)
 	__drm_atomic_helper_crtc_reset(crtc, &vkms_state->base);
 	INIT_WORK(&vkms_state->composer_work, vkms_composer_worker);
 }
-#else
-/* Linux 7.4+: the core destroys the previous state and installs the one returned here. */
-static struct drm_crtc_state *vkms_atomic_crtc_create_state(struct drm_crtc *crtc)
-{
-	struct vkms_crtc_state *vkms_state = kzalloc_obj(*vkms_state);
-
-	if (!vkms_state)
-		return ERR_PTR(-ENOMEM);
-
-	__drm_atomic_helper_crtc_state_init(&vkms_state->base, crtc);
-	INIT_WORK(&vkms_state->composer_work, vkms_composer_worker);
-
-	return &vkms_state->base;
-}
-#endif
 
 static u32 vkms_crtc_get_vblank_counter(struct drm_crtc *crtc)
 {
@@ -310,11 +294,7 @@ periodic:
 static const struct drm_crtc_funcs vkms_crtc_funcs = {
 	.set_config             = drm_atomic_helper_set_config,
 	.page_flip              = drm_atomic_helper_page_flip,
-#if VIBESHINE_DRM_HAS_CRTC_RESET
 	.reset                  = vkms_atomic_crtc_reset,
-#else
-	.atomic_create_state    = vkms_atomic_crtc_create_state,
-#endif
 	.atomic_duplicate_state = vkms_atomic_crtc_duplicate_state,
 	.atomic_destroy_state   = vkms_atomic_crtc_destroy_state,
 	.get_vblank_counter     = vkms_crtc_get_vblank_counter,

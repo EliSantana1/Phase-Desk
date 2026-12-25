@@ -8,6 +8,7 @@
 #include <QStringList>
 #include <QString>
 #include <QVector>
+#include <QByteArray>
 #include <QReadWriteLock>
 
 #include "SDL_compat.h"

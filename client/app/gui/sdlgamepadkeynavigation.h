@@ -5,6 +5,7 @@
 #include <QPoint>
 #include <QElapsedTimer>
 #include <QHash>
+#include <QPair>
 
 class QKeyEvent;
 
@@ -108,6 +109,7 @@ private:
     // Counts one matched pair; the third one reports the Desktop Layout.
     void noteInputEcho();
     bool steamControllerConnected() const;
+    void pumpGamepadEvents();
 
 private slots:
     void onPollingTimerFired();
@@ -116,6 +118,7 @@ private:
     StreamingPreferences* m_Prefs;
     QTimer* m_PollingTimer;
     QList<SDL_GameController*> m_Gamepads;
+    QHash<QPair<SDL_JoystickID, Uint8>, QPair<Qt::Key, Qt::KeyboardModifiers>> m_ActiveButtonKeys;
     bool m_Enabled;
     bool m_UiNavMode;
     bool m_FirstPoll;
@@ -129,6 +132,8 @@ private:
     // when it last repeated. SDL sends one event per press, so a held D-pad used to move one
     // step and stop: a slider could not be swept, a list not run through.
     int m_HeldDpad = -1;
+    // The pad it is held on: when that pad goes, the direction is let go with it.
+    SDL_JoystickID m_HeldDpadPad = -1;
     Uint32 m_HeldDpadSince = 0;
     Uint32 m_LastDpadRepeat = 0;
     bool m_LeftTriggerDown;

@@ -10,6 +10,8 @@
 #include <QDateTime>
 #include <QStandardPaths>
 
+#include <utility>
+
 #include "settings/mappingmanager.h"
 #include "backend/uisound.h"
 
@@ -404,11 +406,7 @@ void SdlGamepadKeyNavigation::enable()
     // on first init of the GC subsystem. We can't depend on them due to
     // overlapping lifetimes of SdlGamepadKeyNavigation instances, so we
     // will attach ourselves.
-    //
-    // NB: We use SDL_JoystickUpdate() instead of SDL_PumpEvents() because
-    // the latter can do a bit more work that we want (like handling video
-    // events that we intentionally do not want to process yet).
-    SDL_JoystickUpdate();
+    pumpGamepadEvents();
     SDL_FlushEvent(SDL_CONTROLLERDEVICEADDED);
 
     // Open all currently attached game controllers
@@ -453,6 +451,8 @@ void SdlGamepadKeyNavigation::disable()
     updateTimerState();
     Q_ASSERT(!m_PollingTimer->isActive());
 
+    m_ActiveButtonKeys.clear();
+
     while (!m_Gamepads.isEmpty()) {
         SDL_GameControllerClose(m_Gamepads[0]);
         m_Gamepads.removeAt(0);
@@ -472,14 +472,15 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
 {
     SDL_Event event;
 
-    // Update joystick state without pumping other events (see enable() comment)
-    SDL_JoystickUpdate();
+    // Pump all gamepad events before processing
+    pumpGamepadEvents();
 
     // Discard any pending button events on the first poll to avoid picking up
     // stale input data from the stream session (like the quit combo).
     if (m_FirstPoll) {
         SDL_FlushEvent(SDL_CONTROLLERBUTTONDOWN);
         SDL_FlushEvent(SDL_CONTROLLERBUTTONUP);
+        m_ActiveButtonKeys.clear();
         m_FirstPoll = false;
     }
 
@@ -514,6 +515,29 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
             QEvent::Type type =
                     event.type == SDL_CONTROLLERBUTTONDOWN ?
                         QEvent::Type::KeyPress : QEvent::Type::KeyRelease;
+
+            // The button as the pad reported it, before any face-button swap: with the pad's id
+            // it names the press that a release belongs to.
+            const Uint8 rawButton = event.cbutton.button;
+
+            // From Moonlight (2026): a release sends the key that its press sent, even when the
+            // mapping changed in between (the face-button swap is one press away in Settings),
+            // and a release whose press was never delivered sends nothing.
+            const auto padKey = [&](Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+                const auto id = qMakePair(event.cbutton.which, rawButton);
+                if (type == QEvent::Type::KeyPress) {
+                    m_ActiveButtonKeys.insert(id, qMakePair(key, modifiers));
+                    sendKey(type, key, modifiers);
+                    return;
+                }
+                const auto it = m_ActiveButtonKeys.find(id);
+                if (it != m_ActiveButtonKeys.end()) {
+                    const Qt::Key pressedKey = it.value().first;
+                    const Qt::KeyboardModifiers pressedModifiers = it.value().second;
+                    m_ActiveButtonKeys.erase(it);
+                    sendKey(type, pressedKey, pressedModifiers);
+                }
+            };
 
             // Swap face buttons if needed
             if (m_Prefs->swapFaceButtons) {
@@ -558,6 +582,7 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
                 // Held, it repeats from the poll below; the last direction pressed wins.
                 if (type == QEvent::Type::KeyPress) {
                     m_HeldDpad = event.cbutton.button;
+                    m_HeldDpadPad = event.cbutton.which;
                     m_HeldDpadSince = m_LastDpadRepeat = SDL_GetTicks();
                 }
                 else if (m_HeldDpad == event.cbutton.button) {
@@ -566,17 +591,17 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
                 break;
             case SDL_CONTROLLER_BUTTON_A:
                 if (m_UiNavMode) {
-                    sendKey(type, Qt::Key_Space);
+                    padKey(Qt::Key_Space);
                 }
                 else {
-                    sendKey(type, Qt::Key_Return);
+                    padKey(Qt::Key_Return);
                 }
                 break;
             case SDL_CONTROLLER_BUTTON_B:
-                sendKey(type, Qt::Key_Escape);
+                padKey(Qt::Key_Escape);
                 break;
             case SDL_CONTROLLER_BUTTON_X:
-                sendKey(type, Qt::Key_Menu);
+                padKey(Qt::Key_Menu);
                 break;
             case SDL_CONTROLLER_BUTTON_Y:
                 // HACK: We use this keycode to inform main.qml
@@ -584,7 +609,7 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
                 // by the control in focus.
                 // NB: Only Y opens Settings — Start is intentionally NOT mapped
                 // here (it used to also open Settings, which was unwanted).
-                sendKey(type, Qt::Key_Hangup);
+                padKey(Qt::Key_Hangup);
                 break;
             // The shoulders cycle the host's streaming profile on Home and the tab in
             // Settings. They used to send Key_PageUp/PageDown, which is also the KEYBOARD
@@ -594,33 +619,33 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
             // F14/F15 and Select's F13: nothing in Qt treats them as activation, so only our
             // explicit handlers consume them and no keyboard binding can collide again.
             case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
-                sendKey(type, Qt::Key_F16);
+                padKey(Qt::Key_F16);
                 break;
             case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
-                sendKey(type, Qt::Key_F17);
+                padKey(Qt::Key_F17);
                 break;
             case SDL_CONTROLLER_BUTTON_BACK:
                 // Select / View / Create / − button. Used by the app list to open
                 // per-game Customize. NB: NOT Qt::Key_Select — that key is treated
                 // by Qt as an activation key (it would launch the focused app).
                 // Key_F13 is inert and only our explicit handler consumes it.
-                sendKey(type, Qt::Key_F13);
+                padKey(Qt::Key_F13);
                 break;
             case SDL_CONTROLLER_BUTTON_START:
                 // Start / Menu / Options / + (6.0.0): pins the selected game on the host page.
                 // Inert key for the same reason as Select's F13 — nothing in Qt acts on it, so
                 // only the page's own handler does. Start still does NOT open Settings (see Y).
-                sendKey(type, Qt::Key_F18);
+                padKey(Qt::Key_F18);
                 break;
             case SDL_CONTROLLER_BUTTON_LEFTSTICK:
                 // Left stick click switches the library between covers and the title list.
-                sendKey(type, Qt::Key_F20);
+                padKey(Qt::Key_F20);
                 break;
             case SDL_CONTROLLER_BUTTON_RIGHTSTICK:
                 // Right stick click (6.1.0): moves the selected entry between GAMES and APPS on
                 // the host page; on Home (7.0.0) it switches between Dark and Light. Inert key,
                 // same reason as F13 and F18.
-                sendKey(type, Qt::Key_F19);
+                padKey(Qt::Key_F19);
                 break;
             default:
                 break;
@@ -647,6 +672,24 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
             break;
         }
         case SDL_CONTROLLERDEVICEREMOVED:
+        {
+            // From Moonlight (2026): keys still held on a pad that goes are released.
+            for (auto it = m_ActiveButtonKeys.begin(); it != m_ActiveButtonKeys.end();) {
+                if (it.key().first == event.cdevice.which) {
+                    Qt::Key key = it.value().first;
+                    Qt::KeyboardModifiers modifiers = it.value().second;
+                    it = m_ActiveButtonKeys.erase(it);
+                    sendKey(QEvent::Type::KeyRelease, key, modifiers);
+                }
+                else {
+                    ++it;
+                }
+            }
+            if (m_HeldDpad >= 0 && m_HeldDpadPad == event.cdevice.which) {
+                sendDpad(m_HeldDpad, QEvent::Type::KeyRelease);
+                m_HeldDpad = -1;
+            }
+
             // 8.0.0: a pad that goes is let go. It used to stay in the list — the glyphs are read
             // from the first pad, so after swapping an Xbox pad for a DualSense they stayed Xbox,
             // and the Steam Controller check behind the Desktop Layout notice could see a pad
@@ -662,6 +705,7 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
                 }
             }
             break;
+        }
         }
     }
 
@@ -897,5 +941,26 @@ void SdlGamepadKeyNavigation::updateTimerState()
         // Poll every 50 ms for a new joystick event
         m_PollingTimer->start(50);
         slDbg("polling timer STARTED (50ms)");
+    }
+}
+
+void SdlGamepadKeyNavigation::pumpGamepadEvents()
+{
+#if !defined(STEAM_LINK) && !defined(Q_OS_WIN32)
+    // We avoid using SDL_PumpEvents() when the video subsystem is initialized,
+    // because the SystemPropertyQueryThread might post a queued callback to
+    // shut down the video subsystem. If that runs inside SDL_PumpEvents(),
+    // it can cause a crash. This can happen with libdecor-gtk, which pumps
+    // the same Glib main loop that Qt uses for queued connections.
+    //
+    // NB: We exempt Steam Link and Windows because both platforms keep the
+    // video subsystem initialized all the time, so the race cannot happen.
+    if (SDL_WasInit(SDL_INIT_VIDEO)) {
+        SDL_JoystickUpdate();
+    }
+    else
+#endif
+    {
+        SDL_PumpEvents();
     }
 }

@@ -13,6 +13,10 @@
 #include <QUrl>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QImage>
+#include <QVector>
+
+#include <exception>
 
 class NvComputer;
 
@@ -113,7 +117,7 @@ public:
         NVLL_VERBOSE
     };
 
-    explicit NvHTTP(NvAddress address, uint16_t httpsPort, QSslCertificate serverCert, bool useTrueUid, QNetworkAccessManager* nam = nullptr);
+    explicit NvHTTP(NvAddress address, uint16_t httpsPort, QSslCertificate serverCert, bool useTrueUid, QNetworkAccessManager* nam = nullptr, bool preferHttps = false);
 
     explicit NvHTTP(NvComputer* computer, QNetworkAccessManager* nam = nullptr);
 
@@ -159,8 +163,15 @@ public:
                            int timeoutMs,
                            NvLogLevel logLevel = NvLogLevel::NVLL_VERBOSE);
 
-    void setServerCert(QSslCertificate serverCert);
+    QByteArray
+    openConnectionToByteArray(QUrl url,
+                              const QByteArray* postBody,
+                              QString contentType,
+                              int timeoutMs,
+                              NvLogLevel logLevel = NvLogLevel::NVLL_VERBOSE);
 
+    void setServerCert(QSslCertificate serverCert);
+    void setPreferHttps(bool preferHttps);
     void setAddress(NvAddress address);
     void setHttpsPort(uint16_t port);
     void setTrueUid(bool useTrueUid);
@@ -172,6 +183,8 @@ public:
     uint16_t httpPort();
 
     uint16_t httpsPort();
+
+    bool useTrueUid();
 
     static
     QVector<int>
@@ -242,8 +255,18 @@ private:
                    NvLogLevel logLevel,
                    const std::function<QString(QNetworkReply*)>& receiveHeaders = {});
 
+    QNetworkReply*
+    openConnection(QUrl url,
+                   const QByteArray* postBody,
+                   QString contentType,
+                   int timeoutMs,
+                   NvLogLevel logLevel,
+                   const std::function<QString(QNetworkReply*)>& receiveHeaders = {},
+                   bool pyroWaveProbe = false);
+
     NvAddress m_Address;
     QNetworkAccessManager* m_Nam;
     QSslCertificate m_ServerCert;
+    bool m_PreferHttps;
     bool m_UseTrueUid;
 };

@@ -19,6 +19,7 @@
 #include <QDateTime>
 #include <QSettings>
 #include <QSysInfo>
+#include <QRunnable>
 #include <QThreadPool>
 #include "backend/nvhttp.h"
 #include <QPointer>
@@ -96,7 +97,7 @@ QVariant ComputerModel::data(const QModelIndex& index, int role) const
 
     Q_ASSERT(index.row() >= 0 && index.row() < m_Computers.count());
 
-    NvComputer* computer = m_Computers[index.row()];
+    QSharedPointer<NvComputer> computer = m_Computers[index.row()];
     QReadLocker lock(&computer->lock);
 
     switch (role) {
@@ -166,7 +167,7 @@ QVariant ComputerModel::data(const QModelIndex& index, int role) const
     case AsleepRole:
         return computer->heldAsleep;
     case PyroWaveTestRole:
-        return !(computer->serverCodecModeSupport & SCM_PYROWAVE) ? 0 : computer->pyrowaveTestable ? 2 : 1;
+        return !(LiNormalizeServerCodecModes(computer->serverCodecModeSupport) & SCM_PYROWAVE) ? 0 : computer->pyrowaveTestable ? 2 : 1;
     case VirtualDisplayRole:
         return computer->virtualDisplayCapable;
     case VirtualDisplayReasonRole:
@@ -223,9 +224,11 @@ QVariant ComputerModel::data(const QModelIndex& index, int role) const
         out += tr("Pairing: %1").arg(pairState) + '\n';
         out += tr("Session: %1").arg(computer->state != NvComputer::CS_ONLINE ? tr("Unknown")
                                      : computer->currentGameId != 0 ? tr("Running") : tr("None")) + '\n';
-        out += tr("ID: %1").arg(computer->uuid);
+        out += tr("ID: %1").arg(computer->serverId.isEmpty() ? computer->uuid : computer->serverId);
         return out;
     }
+    case UuidRole:
+        return computer->uuid;
     default:
         return QVariant();
     }
@@ -272,24 +275,42 @@ QHash<int, QByteArray> ComputerModel::roleNames() const
     names[VirtualDisplayReasonRole] = "virtualDisplayReason";
     names[VirtualDisplayDetailRole] = "virtualDisplayDetail";
     names[HostUpdateRole] = "hostUpdate";
+    names[UuidRole] = "uuid";
 
     return names;
 }
 
+void ComputerModel::deleteComputer(QString uuid)
+{
+    for (int i = 0; i < m_Computers.count(); i++) {
+        if (m_Computers[i]->uuid == uuid) {
+            beginRemoveRows(QModelIndex(), i, i);
+
+            if (uuid == m_PairingComputerUuid) {
+                m_PairingComputerUuid.clear();
+            }
+
+            m_ComputerManager->deleteHost(m_Computers[i]);
+
+            // Remove the item from our model
+            m_Computers.removeAt(i);
+
+            endRemoveRows();
+            bumpLayoutRevision();
+            break;
+        }
+    }
+}
+
+// Phase Desk's screens name a PC by its row.
 void ComputerModel::deleteComputer(int computerIndex)
 {
     Q_ASSERT(computerIndex >= 0 && computerIndex < m_Computers.count());
+    if (computerIndex < 0 || computerIndex >= m_Computers.count()) {
+        return;
+    }
 
-    beginRemoveRows(QModelIndex(), computerIndex, computerIndex);
-
-    // m_Computer[computerIndex] will be deleted by this call
-    m_ComputerManager->deleteHost(m_Computers[computerIndex]);
-
-    // Remove the now invalid item
-    m_Computers.removeAt(computerIndex);
-
-    endRemoveRows();
-    bumpLayoutRevision();
+    deleteComputer(m_Computers[computerIndex]->uuid);
 }
 
 /*
@@ -308,7 +329,7 @@ class DeferredWakeHostTask : public QObject, public QRunnable
 {
     Q_OBJECT
 public:
-    DeferredWakeHostTask(NvComputer* computer, const QString& uuid)
+    DeferredWakeHostTask(QSharedPointer<NvComputer> computer, const QString& uuid)
         : m_Computer(computer), m_Uuid(uuid) {}
 
     void run()
@@ -320,7 +341,7 @@ signals:
     void wakeCompleted(const QString& uuid, bool sent);
 
 private:
-    NvComputer* m_Computer;
+    QSharedPointer<NvComputer> m_Computer;
     QString m_Uuid;
 };
 
@@ -346,9 +367,23 @@ void ComputerModel::wakeComputer(int computerIndex)
     QThreadPool::globalInstance()->start(wakeTask);
 }
 
+void ComputerModel::renameComputer(QString uuid, QString name)
+{
+    for (int i = 0; i < m_Computers.count(); i++) {
+        if (m_Computers[i]->uuid == uuid) {
+            m_ComputerManager->renameHost(m_Computers[i], name);
+            break;
+        }
+    }
+}
+
+// Phase Desk's screens name a PC by its row.
 void ComputerModel::renameComputer(int computerIndex, QString name)
 {
     Q_ASSERT(computerIndex >= 0 && computerIndex < m_Computers.count());
+    if (computerIndex < 0 || computerIndex >= m_Computers.count()) {
+        return;
+    }
 
     m_ComputerManager->renameHost(m_Computers[computerIndex], name);
 }
@@ -397,12 +432,17 @@ void ComputerModel::pairComputer(int computerIndex, QString pin)
 {
     Q_ASSERT(computerIndex >= 0 && computerIndex < m_Computers.count());
 
+    m_PairingComputerUuid = m_Computers[computerIndex]->uuid;
     m_ComputerManager->pairHost(m_Computers[computerIndex], pin);
 }
 
-void ComputerModel::handlePairingCompleted(NvComputer* computer, QString error)
+void ComputerModel::handlePairingCompleted(QSharedPointer<NvComputer> computer, QString error)
 {
-    Q_UNUSED(computer);
+    if (computer->uuid != m_PairingComputerUuid) {
+        return;
+    }
+
+    m_PairingComputerUuid.clear();
     emit pairingCompleted(error.isEmpty() ? QVariant() : error);
 }
 
@@ -436,7 +476,7 @@ static QVariantMap probeLink(const QString& name, const QString& address)
 void ComputerModel::probeLocalLinkAsync(int computerIndex)
 {
     if (computerIndex < 0 || computerIndex >= m_Computers.count()) return;
-    NvComputer* computer = m_Computers[computerIndex];
+    QSharedPointer<NvComputer> computer = m_Computers[computerIndex];
     QString uuid, name, address;
     {
         QReadLocker lock(&computer->lock);
@@ -459,7 +499,7 @@ QVariantMap ComputerModel::hostWakeMacs(int computerIndex) const
     QVariantMap out;
     if (computerIndex < 0 || computerIndex >= m_Computers.count()) return out;
 
-    NvComputer* computer = m_Computers[computerIndex];
+    QSharedPointer<NvComputer> computer = m_Computers[computerIndex];
     QReadLocker lock(&computer->lock);
     out["reported"] = computer->macAddress.isEmpty() ? QString()
                                                      : QString(computer->macAddress.toHex(':')).toUpper();
@@ -472,7 +512,7 @@ bool ComputerModel::setHostWakeMac(int computerIndex, const QString& text)
 {
     if (computerIndex < 0 || computerIndex >= m_Computers.count()) return false;
 
-    NvComputer* computer = m_Computers[computerIndex];
+    QSharedPointer<NvComputer> computer = m_Computers[computerIndex];
     QString uuid;
     {
         QReadLocker lock(&computer->lock);
@@ -504,7 +544,7 @@ bool ComputerModel::setHostWakeMac(int computerIndex, const QString& text)
 QString ComputerModel::codecTestSummary(int computerIndex) const
 {
     if (computerIndex < 0 || computerIndex >= m_Computers.count()) return QString();
-    NvComputer* computer = m_Computers[computerIndex];
+    QSharedPointer<NvComputer> computer = m_Computers[computerIndex];
     QString uuid, name;
     {
         QReadLocker lock(&computer->lock);
@@ -517,7 +557,7 @@ QString ComputerModel::codecTestSummary(int computerIndex) const
 void ComputerModel::retestCodecs(int computerIndex)
 {
     if (computerIndex < 0 || computerIndex >= m_Computers.count()) return;
-    NvComputer* computer = m_Computers[computerIndex];
+    QSharedPointer<NvComputer> computer = m_Computers[computerIndex];
     QString uuid, name;
     {
         QReadLocker lock(&computer->lock);
@@ -531,7 +571,7 @@ void ComputerModel::retestCodecs(int computerIndex)
 bool ComputerModel::heldAsleep(int computerIndex) const
 {
     if (computerIndex < 0 || computerIndex >= m_Computers.count()) return false;
-    NvComputer* computer = m_Computers[computerIndex];
+    QSharedPointer<NvComputer> computer = m_Computers[computerIndex];
     QReadLocker lock(&computer->lock);
     return computer->heldAsleep;
 }
@@ -565,9 +605,9 @@ QString ComputerModel::detailsAt(int computerIndex) const
     return data(index(computerIndex, 0), DetailsRole).toString();
 }
 
-void ComputerModel::handleComputerStateChanged(NvComputer* computer)
+void ComputerModel::handleComputerStateChanged(QSharedPointer<NvComputer> computer)
 {
-    QVector<NvComputer*> newComputerList = m_ComputerManager->getComputers();
+    QVector<QSharedPointer<NvComputer>> newComputerList = m_ComputerManager->getComputers();
 
     // Reset the model if the structural layout of the list has changed
     if (m_Computers != newComputerList) {
@@ -579,7 +619,9 @@ void ComputerModel::handleComputerStateChanged(NvComputer* computer)
     else {
         // Let the view know that this specific computer changed
         int index = m_Computers.indexOf(computer);
-        emit dataChanged(createIndex(index, 0), createIndex(index, 0));
+        if (index >= 0) {
+            emit dataChanged(createIndex(index, 0), createIndex(index, 0));
+        }
     }
 }
 
@@ -587,7 +629,7 @@ void ComputerModel::ignoreHostUpdate(int computerIndex)
 {
     if (computerIndex < 0 || computerIndex >= m_Computers.count())
         return;
-    NvComputer* computer = m_Computers[computerIndex];
+    QSharedPointer<NvComputer> computer = m_Computers[computerIndex];
     QString uuid, version;
     {
         QReadLocker lock(&computer->lock);
@@ -604,7 +646,7 @@ void ComputerModel::requestHostUpdate(int computerIndex)
 {
     if (computerIndex < 0 || computerIndex >= m_Computers.count())
         return;
-    NvComputer* computer = m_Computers[computerIndex];
+    QSharedPointer<NvComputer> computer = m_Computers[computerIndex];
     QString uuid, version, name;
     {
         QReadLocker lock(&computer->lock);
@@ -618,7 +660,7 @@ void ComputerModel::requestHostUpdate(int computerIndex)
         bool ok = false;
         QString message;
         try {
-            NvHTTP http(computer);
+            NvHTTP http(computer.data());
             http.installHostUpdate(version);
             ok = true;
             message = tr("%1 is installing Phase Desk Host %2. It restarts by itself in a minute.").arg(name, version);
@@ -644,7 +686,7 @@ void ComputerModel::requestStopHost(int computerIndex)
 {
     if (computerIndex < 0 || computerIndex >= m_Computers.count())
         return;
-    NvComputer* computer = m_Computers[computerIndex];
+    QSharedPointer<NvComputer> computer = m_Computers[computerIndex];
     QString uuid, name;
     {
         QReadLocker lock(&computer->lock);
@@ -656,7 +698,7 @@ void ComputerModel::requestStopHost(int computerIndex)
         bool ok = false;
         QString message;
         try {
-            NvHTTP http(computer);
+            NvHTTP http(computer.data());
             http.stopHost();
             ok = true;
             message = tr("Phase Desk Host on %1 is stopping.").arg(name);
@@ -679,7 +721,7 @@ void ComputerModel::requestIdleTimeout(int computerIndex, int setMinutes)
 {
     if (computerIndex < 0 || computerIndex >= m_Computers.count())
         return;
-    NvComputer* computer = m_Computers[computerIndex];
+    QSharedPointer<NvComputer> computer = m_Computers[computerIndex];
     QString uuid;
     {
         QReadLocker lock(&computer->lock);
@@ -691,7 +733,7 @@ void ComputerModel::requestIdleTimeout(int computerIndex, int setMinutes)
         int minutes = 0;
         QString error;
         try {
-            NvHTTP http(computer);
+            NvHTTP http(computer.data());
             minutes = http.idleTimeout(setMinutes, &canChange);
             ok = true;
         } catch (const GfeHttpResponseException& e) {
@@ -716,7 +758,7 @@ void ComputerModel::requestConnectionLog(int computerIndex)
 {
     if (computerIndex < 0 || computerIndex >= m_Computers.count())
         return;
-    NvComputer* computer = m_Computers[computerIndex];
+    QSharedPointer<NvComputer> computer = m_Computers[computerIndex];
     QString uuid;
     {
         QReadLocker lock(&computer->lock);
@@ -728,7 +770,7 @@ void ComputerModel::requestConnectionLog(int computerIndex)
         QVariantList entries;
         QString error;
         try {
-            NvHTTP http(computer);
+            NvHTTP http(computer.data());
             entries = http.connectionLog(&enabled);
             ok = true;
         } catch (const GfeHttpResponseException& e) {
@@ -828,7 +870,7 @@ QVariantMap ComputerModel::runningAppFor(int computerIndex) const
     if (computerIndex < 0 || computerIndex >= m_Computers.count())
         return out;
 
-    NvComputer* computer = m_Computers[computerIndex];
+    QSharedPointer<NvComputer> computer = m_Computers[computerIndex];
 
     QString name;
     int appId = 0;
@@ -853,7 +895,7 @@ QVariantMap ComputerModel::runningAppFor(int computerIndex) const
     out[QStringLiteral("name")] = name;
     // The cache only, never a fetch, and the shared placeholder when the picture is not on
     // disk.
-    QUrl cover = BoxArtManager::cachedBoxArt(computer, appId);
+    QUrl cover = BoxArtManager::cachedBoxArt(computer.data(), appId);
     out[QStringLiteral("cover")] = cover.isEmpty()
                                    ? QStringLiteral("qrc:/res/no_app_image.png")
                                    : cover.toString();
@@ -905,7 +947,7 @@ QVariantList ComputerModel::networkChoices(int computerIndex) const
 {
     QVariantList out;
     if (computerIndex < 0 || computerIndex >= m_Computers.count()) return out;
-    NvComputer* c = m_Computers[computerIndex];
+    QSharedPointer<NvComputer> c = m_Computers[computerIndex];
     const QVector<NvAddress> addrs = c->uniqueAddresses();
     NvAddress active, pref, sess; bool sessAuto;
     {
@@ -938,7 +980,7 @@ QVariantList ComputerModel::networkChoices(int computerIndex) const
 QString ComputerModel::webInterfaceUrl(int computerIndex) const
 {
     if (computerIndex < 0 || computerIndex >= m_Computers.count()) return QString();
-    NvComputer* c = m_Computers[computerIndex];
+    QSharedPointer<NvComputer> c = m_Computers[computerIndex];
     QReadLocker lock(&c->lock);
     const NvAddress a = !c->activeAddress.isNull() ? c->activeAddress
                       : !c->preferredAddress.isNull() ? c->preferredAddress
@@ -955,7 +997,7 @@ QString ComputerModel::webInterfaceUrl(int computerIndex) const
 QString ComputerModel::defaultNetworkAddress(int computerIndex) const
 {
     if (computerIndex < 0 || computerIndex >= m_Computers.count()) return QString();
-    NvComputer* c = m_Computers[computerIndex];
+    QSharedPointer<NvComputer> c = m_Computers[computerIndex];
     QReadLocker lock(&c->lock);
     return c->preferredAddress.isNull() ? QString() : c->preferredAddress.address();
 }
@@ -963,7 +1005,7 @@ QString ComputerModel::defaultNetworkAddress(int computerIndex) const
 void ComputerModel::useNetwork(int computerIndex, QString address, int port)
 {
     if (computerIndex < 0 || computerIndex >= m_Computers.count()) return;
-    NvComputer* c = m_Computers[computerIndex];
+    QSharedPointer<NvComputer> c = m_Computers[computerIndex];
     {
         QWriteLocker lock(&c->lock);
         c->preferTailscaleAddress = false;
@@ -984,7 +1026,7 @@ void ComputerModel::useNetwork(int computerIndex, QString address, int port)
 void ComputerModel::setDefaultNetwork(int computerIndex, QString address, int port)
 {
     if (computerIndex < 0 || computerIndex >= m_Computers.count()) return;
-    NvComputer* c = m_Computers[computerIndex];
+    QSharedPointer<NvComputer> c = m_Computers[computerIndex];
     QString uuid;
     {
         QReadLocker lock(&c->lock);

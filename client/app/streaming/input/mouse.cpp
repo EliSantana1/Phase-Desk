@@ -27,6 +27,15 @@ void SdlInputHandler::notifyMouseLeave()
     }
 }
 
+void SdlInputHandler::releasePendingMouseCapture()
+{
+    if (m_NeedsManualCaptureOnLeave && (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_MOUSE_CAPTURE)) {
+        // Stop capturing the mouse now
+        SDL_CaptureMouse(SDL_FALSE);
+    }
+    m_PendingMouseButtonsAllUpOnVideoRegionLeave = false;
+}
+
 void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
 {
     int button;
@@ -95,6 +104,10 @@ void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
                                BUTTON_ACTION_PRESS :
                                BUTTON_ACTION_RELEASE,
                            button);
+
+    if (event->state == SDL_RELEASED && SDL_GetMouseState(nullptr, nullptr) == 0) {
+        releasePendingMouseCapture();
+    }
 }
 
 void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
@@ -113,10 +126,12 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
         return;
     }
 
-    // Batch all pending mouse motion events to save CPU time
+    // Batch only consecutive mouse motion events so motion isn't reordered past clicks
     Sint32 x = event->x, y = event->y, xrel = event->xrel, yrel = event->yrel;
     SDL_Event nextEvent;
-    while (SDL_PeepEvents(&nextEvent, 1, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSEMOTION) > 0) {
+    while (SDL_PeepEvents(&nextEvent, 1, SDL_PEEKEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT) > 0 &&
+           nextEvent.type == SDL_MOUSEMOTION) {
+        SDL_PeepEvents(&nextEvent, 1, SDL_GETEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT);
         event = &nextEvent.motion;
 
         // Ignore synthetic mouse events
@@ -161,13 +176,7 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
         // c) a mouse button is still down from before the cursor left the video region (to allow smooth dragging)
         Uint32 buttonState = SDL_GetMouseState(nullptr, nullptr);
         if (buttonState == 0) {
-            if (m_PendingMouseButtonsAllUpOnVideoRegionLeave) {
-                if (m_NeedsManualCaptureOnLeave) {
-                    // Stop capturing the mouse now
-                    SDL_CaptureMouse(SDL_FALSE);
-                }
-                m_PendingMouseButtonsAllUpOnVideoRegionLeave = false;
-            }
+            releasePendingMouseCapture();
         }
         // The right and bottom edges. The pointer's position comes as a pixel of the window, and
         // "pixel N of a width of W" never reaches 100%: the furthest pixel is W - 1. Worse, at

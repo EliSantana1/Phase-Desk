@@ -1,15 +1,13 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [string] $DriverDir,
-    [ValidateSet('VibeshineVhfGamepad.cat', 'VibeshineVhfMouseMapper.cat')]
-    [string] $CatalogName = 'VibeshineVhfGamepad.cat'
+    [string] $DriverDir
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$canonicalName = $CatalogName
+$canonicalName = 'VibeshineVhfGamepad.cat'
 $DriverDir = [System.IO.Path]::GetFullPath($DriverDir)
 if (-not (Test-Path -LiteralPath $DriverDir -PathType Container)) {
     throw "The driver package directory does not exist: $DriverDir"

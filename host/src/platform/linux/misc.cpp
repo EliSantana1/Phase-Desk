@@ -61,8 +61,12 @@
 #include "src/platform/common_services.h"
 #include "src/boost_process_shim.h"
 #include "src/config.h"
+#include "capture_target.h"
 #include "src/entry_handler.h"
 #include "src/logging.h"
+#ifdef SUNSHINE_BUILD_DRM
+  #include "kmsgrab.h"
+#endif
 #include "src/platform/common.h"
 #include "src/video.h"
 #include "packaging/linux/vibepollo-session-stream-environment.h"
@@ -786,6 +790,7 @@ namespace platf {
   }
 
   bool send_batch(batched_send_info_t &send_info) {
+    send_info.socket_error = 0;
     auto sockfd = (int) send_info.native_socket;
     struct msghdr msg = {};
 
@@ -929,7 +934,8 @@ namespace platf {
             pfd.events = POLLOUT;
 
             if (poll(&pfd, 1, -1) != 1) {
-              BOOST_LOG(warning) << "poll() failed: "sv << errno;
+              send_info.socket_error = errno;
+              BOOST_LOG(warning) << "poll() failed: "sv << send_info.socket_error;
               break;
             }
 
@@ -937,7 +943,8 @@ namespace platf {
             continue;
           }
 
-          BOOST_LOG(verbose) << "sendmsg() failed: "sv << errno;
+          send_info.socket_error = errno;
+          BOOST_LOG(verbose) << "sendmsg() failed: "sv << send_info.socket_error;
           break;
         }
 
@@ -953,6 +960,7 @@ namespace platf {
 
     {
       // If GSO is not supported, use sendmmsg() instead.
+      send_info.socket_error = 0;
       std::vector<struct mmsghdr> msgs(send_info.block_count);
       std::vector<struct iovec> iovs(send_info.block_count * (send_info.headers ? 2 : 1));
       int iov_idx = 0;
@@ -991,7 +999,8 @@ namespace platf {
             pfd.events = POLLOUT;
 
             if (poll(&pfd, 1, -1) != 1) {
-              BOOST_LOG(warning) << "poll() failed: "sv << errno;
+              send_info.socket_error = errno;
+              BOOST_LOG(warning) << "poll() failed: "sv << send_info.socket_error;
               break;
             }
 
@@ -999,7 +1008,8 @@ namespace platf {
             continue;
           }
 
-          BOOST_LOG(warning) << "sendmmsg() failed: "sv << errno;
+          send_info.socket_error = errno;
+          BOOST_LOG(warning) << "sendmmsg() failed: "sv << send_info.socket_error;
           return false;
         }
 
@@ -1011,6 +1021,7 @@ namespace platf {
   }
 
   bool send(send_info_t &send_info) {
+    send_info.socket_error = 0;
     auto sockfd = (int) send_info.native_socket;
     struct msghdr msg = {};
 
@@ -1112,8 +1123,9 @@ namespace platf {
       pfd.events = POLLOUT;
 
       if (poll(&pfd, 1, -1) != 1) {
-        BOOST_LOG(warning) << "poll() failed: "sv << errno;
-        break;
+        send_info.socket_error = errno;
+        BOOST_LOG(warning) << "poll() failed: "sv << send_info.socket_error;
+        return false;
       }
 
       // Try to send again
@@ -1121,7 +1133,8 @@ namespace platf {
     }
 
     if (bytes_sent < 0) {
-      BOOST_LOG(warning) << "sendmsg() failed: "sv << errno;
+      send_info.socket_error = errno;
+      BOOST_LOG(warning) << "sendmsg() failed: "sv << send_info.socket_error;
       return false;
     }
 
@@ -1281,7 +1294,7 @@ namespace platf {
 #endif
 
 #ifdef SUNSHINE_BUILD_CUDA
-  std::vector<std::string> nvfbc_display_names();
+  std::vector<std::string> nvfbc_display_names(bool connector_names = false);
   std::shared_ptr<display_t> nvfbc_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
 
   bool verify_nvfbc() {
@@ -1301,7 +1314,6 @@ namespace platf {
 
 #ifdef SUNSHINE_BUILD_DRM
   std::vector<std::string> kms_display_names(mem_type_e hwdevice_type);
-  std::shared_ptr<display_t> kms_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
 
   bool verify_kms() {
     return !kms_display_names(mem_type_e::unknown).empty();
@@ -1309,7 +1321,7 @@ namespace platf {
 #endif
 
 #ifdef SUNSHINE_BUILD_X11
-  std::vector<std::string> x11_display_names();
+  std::vector<std::string> x11_display_names(bool connector_names = false);
   std::shared_ptr<display_t> x11_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
 
   bool verify_x11() {
@@ -1348,7 +1360,9 @@ namespace platf {
 #endif
   }
 
-  std::vector<std::string> display_names(mem_type_e hwdevice_type) {
+  static std::vector<std::string> selected_display_names(
+    mem_type_e hwdevice_type, display_switch_source_e *switch_source, const capture_deadline_t &limits = {}
+  ) {
 #ifdef SUNSHINE_BUILD_GAMESCOPE
     if (sources[source::GAMESCOPE]) {
       // Preserve the session's logical target even if Gamescope discovery now
@@ -1359,35 +1373,60 @@ namespace platf {
 #ifdef SUNSHINE_BUILD_CUDA
     // display using NvFBC only supports mem_type_e::cuda
     if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
-      return nvfbc_display_names();
+      if (switch_source) *switch_source = display_switch_source_e::indexed;
+      return nvfbc_display_names(switch_source != nullptr);
     }
 #endif
 #ifdef SUNSHINE_BUILD_WAYLAND
     if (sources[source::WAYLAND]) {
+      if (switch_source) return wl_display_names_for_restore(limits.until, limits.allowed);
       return wl_display_names();
     }
 #endif
 #ifdef SUNSHINE_BUILD_DRM
     if (sources[source::KMS]) {
+      if (switch_source) {
+        *switch_source = display_switch_source_e::kms;
+        return kms_capture_targets(hwdevice_type, limits);
+      }
       return kms_display_names(hwdevice_type);
     }
 #endif
 #ifdef SUNSHINE_BUILD_X11
     if (sources[source::X11]) {
-      return x11_display_names();
+      if (switch_source) *switch_source = display_switch_source_e::indexed;
+      return x11_display_names(switch_source != nullptr);
     }
 #endif
 #ifdef SUNSHINE_BUILD_PORTAL
     if (sources[source::PORTAL]) {
+  #ifdef SUNSHINE_BUILD_DRM
+      if (switch_source) {
+        *switch_source = display_switch_source_e::kms;
+        auto labels = portal_display_names();
+        if (!limits.active()) return {};
+        return linux_private_display_capture::qualify_portal_switch_targets(std::move(labels), kms_capture_targets(hwdevice_type, limits));
+      }
+  #endif
       return portal_display_names();
     }
 #endif
 #ifdef SUNSHINE_BUILD_KWIN
     if (sources[source::KWIN]) {
+      if (switch_source) return kwin_display_names_for_restore(limits.until, limits.allowed);
       return kwin_display_names();
     }
 #endif
     return {};
+  }
+
+  std::vector<std::string> display_names(mem_type_e hwdevice_type) {
+    return selected_display_names(hwdevice_type, nullptr);
+  }
+
+  std::vector<std::string> display_switch_targets(mem_type_e hwdevice_type, display_switch_source_e &source, const capture_deadline_t &limits) {
+    source = display_switch_source_e::named;
+    return selected_display_names(hwdevice_type, &source, limits);
   }
 
   std::vector<std::string> display_names_for_restore(
@@ -1476,7 +1515,8 @@ namespace platf {
       return result;
     };
 #ifdef SUNSHINE_BUILD_DRM
-    if (auto result = try_backend("KMS", [&] { return kms_display_names(hwdevice_type); }, kms_display)) {
+    if (auto result = try_backend("KMS", [&] { return kms_display_names(hwdevice_type); },
+                                  [](auto type, const auto &name, const auto &format) { return kms_display(type, name, format); })) {
       return result;
     }
 #endif
@@ -1484,7 +1524,7 @@ namespace platf {
     // Verified Gamescope discovery imports its Xwayland DISPLAY at startup.
     // X11 supplies the ordinary SDR path on rootless SteamOS installations.
     if (!hdr_required && std::getenv("DISPLAY")) {
-      if (auto result = try_backend("X11", x11_display_names, x11_display)) {
+      if (auto result = try_backend("X11", [] { return x11_display_names(); }, x11_display)) {
         return result;
       }
     }
@@ -1538,29 +1578,38 @@ namespace platf {
       // state populated by enumeration. This must run while CAP_SYS_ADMIN is
       // still available, before the normal compositor path drops it below.
       const auto kms_outputs = kms_display_names(hwdevice_type);
-      if (kms_outputs.empty()) {
-        BOOST_LOG(error) << "Direct KMS capture is unavailable for private display ["sv
-                         << display_name << "]; select a different capture method explicitly to try compositor capture."sv;
-        return nullptr;
-      } else if (auto kms = kms_display(hwdevice_type, display_name, config)) {
-        BOOST_LOG(info) << "Screencasting private display ["sv << display_name << "] with KMS"sv;
-        return kms;
-      } else {
-        BOOST_LOG(error) << "Direct KMS capture failed for private display ["sv
-                         << display_name << "]; select a different capture method explicitly to try compositor capture."sv;
-        return nullptr;
+      if (!kms_outputs.empty()) {
+        if (auto kms = kms_display(hwdevice_type, display_name, config)) {
+          BOOST_LOG(info) << "Screencasting private display ["sv << display_name << "] with KMS"sv;
+          return kms;
+        }
       }
+#ifdef SUNSHINE_BUILD_SESSION_KWIN_CAPTURE
+      if (auto recovery = session_kwin_capture::open(hwdevice_type, display_name, config)) return recovery;
+#endif
+      BOOST_LOG(error) << "Could not open the requested capture format on private display ["sv
+                       << display_name << "] after KMS "sv
+                       << (kms_outputs.empty() ? "found no outputs."sv : "failed to open the display."sv);
+      return nullptr;
     }
 
     if (sources[source::KMS]) {
-      BOOST_LOG(info) << "Screencasting with KMS"sv;
       // A dormant private connector is activated immediately before encoder
       // probing. Refresh its connector-to-CRTC map so pre-login capture does
       // not reuse the physical-output enumeration recorded at startup.
       if (linux_private_display::is_private_output(display_name)) {
         (void) kms_display_names(hwdevice_type);
       }
-      return kms_display(hwdevice_type, display_name, config);
+      auto kms = kms_display(hwdevice_type, display_name, config);
+      if (kms) {
+        BOOST_LOG(info) << "Screencasting with KMS"sv;
+      }
+#ifdef SUNSHINE_BUILD_SESSION_KWIN_CAPTURE
+      else if (private_output) {
+        return session_kwin_capture::open(hwdevice_type, display_name, config);
+      }
+#endif
+      return kms;
     }
 #endif
 

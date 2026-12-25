@@ -51,6 +51,7 @@
 #include "app_framegen_config.h"
 #include "audio.h"
 #include "config.h"
+#include "config_steam.h"
 #include "confighttp.h"
 #include "crypto.h"
 #include "display_device.h"
@@ -80,6 +81,8 @@
   #include "tools/playnite_launcher/lossless_scaling.h"
 
   #include <Psapi.h>
+  #include <tlhelp32.h>
+  #include <wtsapi32.h>
 #elif defined(__linux__)
   #include "platform/linux/gamescopegrab.h"
   #include "platform/linux/frame_limiter.h"
@@ -89,7 +92,6 @@
   #include "platform/linux/secure_open.h"
   #include "platform/linux/smooth_motion_policy.h"
   #include "platform/linux/wayland_hdr_compatibility.h"
-  #include "steam_integration.h"
 
   #include <fcntl.h>
   #include <linux/openat2.h>
@@ -116,6 +118,7 @@
 #include "rtsp.h"
 #include "shutdown_signal.h"
 #include "state_storage.h"
+#include "steam_integration.h"
 #include "stream.h"
 #include "system_tray.h"
 #include "utility.h"
@@ -167,6 +170,7 @@ namespace proc {
     constexpr const char *ENV_LOSSLESS_ANIME4K_VRS = "SUNSHINE_LOSSLESS_SCALING_ANIME4K_VRS";
     constexpr const char *ENV_LOSSLESS_LAUNCH_DELAY = "SUNSHINE_LOSSLESS_SCALING_LAUNCH_DELAY";
     constexpr const char *ENV_LOSSLESS_LEGACY_AUTO_DETECT = "SUNSHINE_LOSSLESS_SCALING_LEGACY_AUTO_DETECT";
+
 #if defined(_WIN32) || defined(__linux__)  // RTX Video HDR runs on Windows and Linux
     constexpr std::array<std::string_view, 6> RTX_HDR_LIVE_KEYS {
       "rtx_hdr"sv,
@@ -1052,6 +1056,7 @@ namespace proc {
 
   // Custom move operations to allow global proc replacement if ever needed
   proc_t::proc_t(proc_t &&other) noexcept:
+      rtsp_pause(std::exchange(other.rtsp_pause, rtsp_pause_e::unstreamed)),
       _app_id(other._app_id.load(std::memory_order_acquire)),
       _env(std::move(other._env)),
       _pending_catalog_environment(std::move(other._pending_catalog_environment)),
@@ -1063,11 +1068,15 @@ namespace proc {
       _active_client_vdd_identity_token(other._active_client_vdd_identity_token),
       placebo(other.placebo),
       _app_focus(std::move(other._app_focus)),
+      _steam_big_picture(std::move(other._steam_big_picture)),
+#ifdef _WIN32
+      _steam_big_picture_windows_session(std::exchange(other._steam_big_picture_windows_session, std::nullopt)),
+#endif
       _steam_tracker(std::move(other._steam_tracker)),
       _steam_process_controller(std::move(other._steam_process_controller)),
       _steam_tracking_active(other._steam_tracking_active),
-      _steam_tracking_associated(other._steam_tracking_associated),
       _steam_tracking_deadline(other._steam_tracking_deadline),
+      _steam_reassociation_deadline(other._steam_reassociation_deadline),
       _steam_last_tracking_poll(other._steam_last_tracking_poll),
       _process(std::move(other._process)),
       _process_group(std::move(other._process_group)),
@@ -1104,16 +1113,21 @@ namespace proc {
       stop_lossless_scaling_support();
 #endif
       catalog::move_state(catalog_state(), other.catalog_state());
+      rtsp_pause = std::exchange(other.rtsp_pause, rtsp_pause_e::unstreamed);
       _app_launch_time = other._app_launch_time;
       _active_client_uuid = std::move(other._active_client_uuid);
       _active_client_vdd_identity_token = other._active_client_vdd_identity_token;
       placebo = other.placebo;
       _app_focus = std::move(other._app_focus);
+      _steam_big_picture = std::move(other._steam_big_picture);
+#ifdef _WIN32
+      _steam_big_picture_windows_session = std::exchange(other._steam_big_picture_windows_session, std::nullopt);
+#endif
       _steam_tracker = std::move(other._steam_tracker);
       _steam_process_controller = std::move(other._steam_process_controller);
       _steam_tracking_active = other._steam_tracking_active;
-      _steam_tracking_associated = other._steam_tracking_associated;
       _steam_tracking_deadline = other._steam_tracking_deadline;
+      _steam_reassociation_deadline = other._steam_reassociation_deadline;
       _steam_last_tracking_poll = other._steam_last_tracking_poll;
       _process = std::move(other._process);
       _process_group = std::move(other._process_group);
@@ -1286,7 +1300,7 @@ namespace proc {
     }
 
     ~deinit_t() {
-      paused_app_monitor_.stop();
+      app_monitor_.stop();
       proc.terminate();
     }
 
@@ -1294,17 +1308,22 @@ namespace proc {
 #ifdef _WIN32
     std::unique_ptr<platf::deinit_t> playnite_integration_;
 #endif
-    paused_app_monitor_t paused_app_monitor_ {
-      [] {
+    paused_app_monitor_t app_monitor_ {
+      [next_paused_poll = std::chrono::steady_clock::now() + 3s]() mutable {
+        const auto now = std::chrono::steady_clock::now();
+        const bool include_paused = now >= next_paused_poll;
+        if (include_paused) {
+          next_paused_poll = now + 3s;
+        }
         try {
-          proc.poll_paused_app();
+          proc.poll_background_app(include_paused);
         } catch (const std::exception &e) {
-          BOOST_LOG(error) << "Paused app monitor: liveness check failed: " << e.what();
+          BOOST_LOG(error) << "App monitor: liveness check failed: " << e.what();
         } catch (...) {
-          BOOST_LOG(error) << "Paused app monitor: liveness check failed.";
+          BOOST_LOG(error) << "App monitor: liveness check failed.";
         }
       },
-      3s,
+      100ms,
     };
   };
 
@@ -1386,7 +1405,18 @@ namespace proc {
     return cmd_path.parent_path();
   }
 
+  // A Web UI launch can replace the app while a prior session is draining.
+  // Only a transport still streaming the new app may hand it a later pause.
+  static rtsp_pause_e initial_rtsp_pause_state() {
+    const auto sessions = rtsp_stream::get_sessions_snapshot();
+    const bool streaming = std::ranges::any_of(sessions, [](const auto &session) {
+      return stream::session::state(*session) == stream::session::state_e::RUNNING;
+    });
+    return streaming ? rtsp_pause_e::ready : rtsp_pause_e::unstreamed;
+  }
+
   void proc_t::launch_input_only() {
+    rtsp_pause = initial_rtsp_pause_state();
     _app_id = input_only_app_id;
     _app_name = "Remote Input";
     _app.uuid = REMOTE_INPUT_UUID;
@@ -1445,6 +1475,7 @@ namespace proc {
     _stream_owned_environment_keys.clear();
 #endif
 
+    rtsp_pause = initial_rtsp_pause_state();
     _app = app;
     _app_id = util::from_view(app.id);
     audio::app_started();
@@ -1469,7 +1500,7 @@ namespace proc {
     // Web UI launches do not resolve the app through make_launch_session().
     // Carry app display policy into the session here so every launch path makes
     // the same physical-versus-virtual decision before creating a display.
-    if (_app.output_name_override) {
+    if (_app.output_name_override && !launch_session->capture_display_recovery) {
       launch_session->output_name_override = _app.output_name_override;
     }
     if (!launch_session->virtual_display_mode_override && _app.virtual_display_mode_override) {
@@ -2429,6 +2460,88 @@ namespace proc {
     return launch_app_commands(true, config_read_gate_held);
   }
 
+  namespace {
+    using big_picture_action = platf::steam::stream_ui::action;
+
+#ifdef _WIN32
+    std::optional<DWORD> steam_command_windows_session() {
+      DWORD session = WTSGetActiveConsoleSessionId();
+      if (!platf::is_running_as_system() && !ProcessIdToSessionId(GetCurrentProcessId(), &session)) {
+        return std::nullopt;
+      }
+      return session && session != 0xFFFFFFFF ? std::optional<DWORD> {session} : std::nullopt;
+    }
+
+    // A URI handler can start Steam. Skip it at teardown if the client exited.
+    bool interactive_steam_is_running(DWORD session) {
+      const HANDLE processes = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+      if (processes == INVALID_HANDLE_VALUE) {
+        return false;
+      }
+      auto close_snapshot = util::fail_guard([&] { CloseHandle(processes); });
+      PROCESSENTRY32W entry {};
+      entry.dwSize = sizeof(entry);
+      for (BOOL found = Process32FirstW(processes, &entry); found; found = Process32NextW(processes, &entry)) {
+        DWORD process_session = 0;
+        if (CompareStringOrdinal(entry.szExeFile, -1, L"steam.exe", -1, TRUE) == CSTR_EQUAL &&
+            ProcessIdToSessionId(entry.th32ProcessID, &process_session) && process_session == session) {
+          return true;
+        }
+      }
+      return false;
+    }
+#endif
+
+  }  // namespace
+
+#if defined(_WIN32) || defined(__linux__)
+  void proc_t::run_steam_big_picture(big_picture_action action) {
+    const auto uri = platf::steam::stream_ui::uri(action);
+    try {
+#ifdef _WIN32
+      const auto target = steam_command_windows_session();
+      if (action == big_picture_action::open) {
+        _steam_big_picture_windows_session = target;
+      } else {
+        // Do not close Big Picture in a different signed-in desktop.
+        const auto original = std::exchange(_steam_big_picture_windows_session, std::nullopt);
+        if (!original || original != target || !interactive_steam_is_running(*original)) {
+          return;
+        }
+      }
+      if (!target) return;
+      const std::string command = "cmd /c start \"\" " + std::string(uri);
+#else
+      const bool machine_host = std::getenv("VIBEPOLLO_MACHINE_HOST") != nullptr;
+      const auto launcher = machine_host ?
+                              "/usr/libexec/vibeshine/vibepollo-steam-launch --big-picture-ui "sv :
+                              platf::steam::stream_ui::portable_linux_launcher(action);
+      const std::string command = std::string(launcher) + std::string(uri);
+#endif
+      std::error_code ec;
+      boost::filesystem::path working_dir;
+      auto child = platf::run_command(false, false, command, working_dir, _env, nullptr, ec, nullptr);
+      if (!ec && child) {
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        while (child.running(ec) && !ec && std::chrono::steady_clock::now() < deadline) {
+          std::this_thread::sleep_for(25ms);
+        }
+        if (!ec && !child.running(ec) && !ec && child.exit_code() == 0) {
+          return;
+        }
+#ifdef __linux__
+        // Dropping the machine session-exec child cancels the supervised
+        // command. Only the portable open handler can itself become Steam.
+        if (!machine_host && action == big_picture_action::open) child.detach();
+#endif
+      }
+      BOOST_LOG(warning) << "Steam Big Picture command failed or timed out: " << uri;
+    } catch (const std::exception &error) {
+      BOOST_LOG(warning) << "Steam Big Picture command failed: " << uri << " (" << error.what() << ')';
+    }
+  }
+#endif
+
   int proc_t::launch_app_commands(bool stream_lifecycle_lock_held, bool config_read_gate_held) {
     std::error_code ec;
     _app_prep_begin = std::begin(_app.prep_cmds);
@@ -2714,6 +2827,17 @@ namespace proc {
         }
       }
 #endif
+#if defined(_WIN32) || defined(__linux__)
+      const bool steam_big_picture_enabled = config::steam.enabled && config::steam.big_picture_on_stream;
+      const bool steam_mediated_launch = steam_big_picture_enabled && !_app.steam_id.empty() &&
+#ifdef __linux__
+                                         !platf::gamescope_capture_selected() &&
+#endif
+                                         platf::steam::runtime_launch_command(_app.steam_id, {}, true) == _app.cmd;
+      _steam_big_picture.start(steam_big_picture_enabled, steam_mediated_launch, [&](auto action) {
+        run_steam_big_picture(action);
+      });
+#endif
       // Steam's xdg-open/cmd URI launcher is intentionally short-lived. Take
       // the process baseline immediately before handing the URI to Steam so
       // the game can be owned independently of that launcher process.
@@ -2723,8 +2847,8 @@ namespace proc {
       if (!provider_id.empty() && !provider_directory.empty()) {
         _steam_tracker.clear();
         _steam_tracking_active = _steam_tracker.begin(provider_directory);
-        _steam_tracking_associated = false;
         _steam_tracking_deadline = std::chrono::steady_clock::now() + 15s;
+        _steam_reassociation_deadline = {};
         _steam_last_tracking_poll = {};
         if (!_steam_tracking_active) {
           BOOST_LOG(warning) << provider_name << " app " << provider_id
@@ -2786,26 +2910,38 @@ namespace proc {
   }
 
   int proc_t::running() {
-    return observe_app(false);
+    return observe_app(observation_e::caller);
   }
 
-  void proc_t::poll_paused_app() {
-    (void) observe_app(true);
+  void proc_t::poll_background_app(bool include_paused) {
+    if (current_app_id() > 0) {
+      (void) observe_app(include_paused ? observation_e::rtsp_or_paused : observation_e::rtsp);
+      return;
+    }
+
+#ifndef _WIN32
+    // Processless RTSP peers can still launch detached client commands.
+    // Collect their children without entering app liveness or cleanup.
+    if (stream::session::running_sessions.load(std::memory_order_acquire) > 0) {
+      bp::child::reap_detached();
+    }
+#endif
   }
 
-  int proc_t::observe_app(bool paused_only) {
+  int proc_t::observe_app(observation_e observation) {
     host_stream_control::activity_guard_t activity;
     if (!activity) return current_app_id();
     return observe_app_liveness(
       nvhttp::stream_lifecycle_mutex(),
       [this] { return current_app_id(); },
-      [this, paused_only] {
-        if (!paused_only) return true;
-        // Never start a login/controller-deferred app without a client. Check
-        // under the same gate as execute(), not before acquiring that gate.
-        if (current_app_id() <= 0) return false;
-        return paused_app_poll_allowed(current_app_id(), is_launch_deferred(),
-                                       stream::session::has_capture_runtime_owner());
+      [this, observation] {
+        if (observation == observation_e::caller) return true;
+        const int app_id = current_app_id();
+        if (app_id <= 0) return false;
+        // Check eligibility under the same gate as launch and session join.
+        if (stream::session::running_sessions.load(std::memory_order_acquire) > 0) return true;
+        return observation == observation_e::rtsp_or_paused &&
+               paused_app_poll_allowed(app_id, is_launch_deferred(), stream::session::has_capture_runtime_owner());
       },
       [this] { return running_locked(); }
     );
@@ -2910,46 +3046,71 @@ namespace proc {
     }
 #endif
 
+    constexpr auto auto_detach_window = 5s;
     if (_steam_tracking_active) {
       const auto now = std::chrono::steady_clock::now();
+      const bool previously_associated = _steam_tracker.has_ever_associated();
+      // An install-path match can be a launcher. Keep polling through an
+      // early gap so the tracker can pick up the game when it starts.
       constexpr auto tracking_poll_interval = 100ms;
+      std::optional<platf::steam::lifecycle::association_result> polled;
       if (_steam_last_tracking_poll.time_since_epoch().count() == 0 || now - _steam_last_tracking_poll >= tracking_poll_interval) {
         _steam_last_tracking_poll = now;
-        const auto tracking = _steam_tracker.finish();
-        if (tracking.associated()) {
-          if (!_steam_tracking_associated) {
-            const auto provider_name = !_app.steam_id.empty() ? "Steam" : "Lutris";
-            const auto provider_id = !_app.steam_id.empty() ? _app.steam_id : _app.lutris_id;
-            BOOST_LOG(info) << provider_name << " app " << provider_id
-                            << " associated with " << tracking.tree.processes.size()
-                            << " tracked process(es).";
-          }
-          _steam_tracking_associated = true;
-          placebo = false;
-        } else if (_steam_tracking_associated && tracking.reason.find("unavailable") == std::string::npos) {
-          // A complete snapshot with no retained PID means the tracked game
-          // tree has exited. Let the normal cleanup path run below.
-          _steam_tracking_associated = false;
-          _steam_tracking_active = false;
+        polled = _steam_tracker.finish();
+        const auto startup_deadline = _app_launch_time + auto_detach_window;
+        if (polled->associated()) {
+          _steam_reassociation_deadline = {};
+        } else if (previously_associated && polled->snapshot_complete && _app.auto_detach &&
+                   now < startup_deadline && _steam_reassociation_deadline == std::chrono::steady_clock::time_point {}) {
+          // Allow at least a second for a successor first observed near the deadline.
+          _steam_reassociation_deadline = std::max(startup_deadline, now + 1s);
         }
       }
+      const bool allow_launcher_handoff = now < _steam_reassociation_deadline;
+      const auto provider_name = !_app.steam_id.empty() ? "Steam" : "Lutris";
+      const auto provider_id = !_app.steam_id.empty() ? _app.steam_id : _app.lutris_id;
+      using platf::steam::lifecycle::launch_poll_action;
+      switch (platf::steam::lifecycle::decide_launch_poll(
+        previously_associated, polled, now < _steam_tracking_deadline, allow_launcher_handoff
+      )) {
+        case launch_poll_action::game_running:
+          if (!previously_associated && polled) {
+            BOOST_LOG(info) << provider_name << " app " << provider_id
+                            << " associated with " << polled->tree.processes.size()
+                            << " tracked process(es).";
+          }
+          placebo = false;
+          return _app_id;
+        case launch_poll_action::keep_waiting:
+          return _app_id;
+        case launch_poll_action::detach:
+          BOOST_LOG(warning) << provider_name << " app " << provider_id
+                             << " process tree remained untrackable after the 15 second launch window."
+                             << " Keeping the stream open in detached mode.";
+          _steam_tracking_active = false;
+          placebo = true;
+          return _app_id;
+        case launch_poll_action::game_exited:
+          BOOST_LOG(info) << provider_name << " app " << provider_id << " tracked process tree exited.";
+          _steam_tracking_active = false;
+          break;
+      }
+    }
 
-      if (_steam_tracking_associated) {
+    // An associated tree has exited once active tracking ends. Retain that
+    // result while a wait-all launch still owns a live child or group.
+    if (_steam_tracker.has_ever_associated()) {
+      if (_app.wait_all && (_process.running() ||
+                            (_process_group && platf::process_group_running((std::uintptr_t) _process_group.native_handle())))) {
         return _app_id;
       }
-      if (now < _steam_tracking_deadline) {
-        // Keep the stream alive while Steam is still starting the game. This
-        // preserves the existing detached/placebo behavior if association
-        // eventually fails, without turning polling into a blocking wait.
-        return _app_id;
-      }
-
-      BOOST_LOG(warning) << "Steam app " << _app.steam_id
-                         << " process tree remained untrackable after the 15 second launch window;"
-                            " retaining detached streaming behavior.";
-      _steam_tracking_active = false;
-      placebo = true;
-      return _app_id;
+      auto clear_exiting = util::fail_guard([this] {
+        _tracked_app_exiting.store(false, std::memory_order_release);
+      });
+      _tracked_app_exiting.store(true, std::memory_order_release);
+      stream::session::notify_tracked_game_exit();
+      terminate(false, true, false, true);
+      return 0;
     }
 
     if (placebo) {
@@ -2961,7 +3122,8 @@ namespace proc {
     } else if (_app.wait_all && _process_group && platf::process_group_running((std::uintptr_t) _process_group.native_handle())) {
       // A launcher may exit before the game processes in its group.
       return _app_id;
-    } else if (_app.auto_detach && std::chrono::steady_clock::now() - _app_launch_time < 5s) {
+    } else if (_app.auto_detach && !_steam_tracker.has_ever_associated() &&
+               std::chrono::steady_clock::now() - _app_launch_time < auto_detach_window) {
       BOOST_LOG(info) << "App exited with code ["sv << _process.native_exit_code() << "] within 5 seconds of launch. Treating the app as a detached command."sv;
       BOOST_LOG(info) << "Adjust this behavior in the Applications tab or apps.json if this is not what you want."sv;
       BOOST_LOG(debug) << "The app is treated as detached; the session continues.";
@@ -2989,6 +3151,10 @@ namespace proc {
 
   int proc_t::current_app_id() const {
     return _app_id.load(std::memory_order_acquire);
+  }
+
+  bool proc_t::tracked_app_exiting() const {
+    return _tracked_app_exiting.load(std::memory_order_acquire);
   }
 
   void proc_t::resume() {
@@ -3201,7 +3367,8 @@ namespace proc {
 #ifdef _WIN32
     return _app_id > 0 && !placebo && (_process || _process_group);
 #else
-    return _app_id > 0 && !placebo && (_steam_tracking_associated || static_cast<bool>(_process));
+    return _app_id > 0 && !placebo &&
+           ((_steam_tracking_active && !_steam_tracker.tree().empty()) || static_cast<bool>(_process));
 #endif
   }
 
@@ -3224,6 +3391,8 @@ namespace proc {
       stream_lifecycle_lock =
         std::unique_lock<std::mutex> {nvhttp::stream_lifecycle_mutex()};
     }
+
+    rtsp_pause = rtsp_pause_e::terminating;
 
     // Stop launch-time focus work before tearing down the application.
     _app_focus.reset();
@@ -3313,8 +3482,8 @@ namespace proc {
     }
     _steam_tracker.clear();
     _steam_tracking_active = false;
-    _steam_tracking_associated = false;
     _steam_tracking_deadline = {};
+    _steam_reassociation_deadline = {};
     _steam_last_tracking_poll = {};
 
     // Regardless, ensure process group is terminated (graceful then forceful with remaining timeout)
@@ -3323,6 +3492,12 @@ namespace proc {
     _process_group = bp::group();
 
     _env["APOLLO_APP_STATUS"] = "TERMINATING";
+
+#if defined(_WIN32) || defined(__linux__)
+    _steam_big_picture.finish([&](auto action) {
+      run_steam_big_picture(action);
+    });
+#endif
 
     const bool has_run = had_active_app;
     const bool should_dispatch_revert = has_run && !proc::proc.get_last_run_app_name().empty();
@@ -3590,6 +3765,28 @@ namespace proc {
     // The editable catalog can change during streaming. Foreground ownership
     // belongs to the application actually launched, until it is replaced.
     return _app;
+  }
+
+  std::optional<std::string> proc_t::active_app_config_override(int app_id, const std::string &key) const {
+    std::scoped_lock lk(_apps_mutex);
+    if (app_id > 0 && _app_id == app_id) {
+      if (const auto it = _app.config_overrides.find(key); it != _app.config_overrides.end()) {
+        return it->second;
+      }
+    }
+    return std::nullopt;
+  }
+
+  void proc_t::retain_app_stream_audio_override(int app_id, const ctx_t &app) {
+    std::scoped_lock lk(_apps_mutex);
+    if (app_id <= 0 || _app_id != app_id) {
+      return;
+    }
+    if (const auto it = app.config_overrides.find("stream_audio"); it != app.config_overrides.end()) {
+      _app.config_overrides.insert_or_assign(it->first, it->second);
+    } else {
+      _app.config_overrides.erase("stream_audio");
+    }
   }
 
   std::string proc_t::get_last_run_app_name() {
@@ -4556,7 +4753,12 @@ namespace proc {
         tree = nlohmann::json::parse(content);
       } catch (const std::exception &e) {
         BOOST_LOG(warning) << "Couldn't read apps.json properly! Apps will not be loaded."sv;
-        break;
+        return std::nullopt;
+      }
+
+      if (!catalog::has_apps_array(tree)) {
+        BOOST_LOG(warning) << "The apps.json document has no valid apps array."sv;
+        return std::nullopt;
       }
 
       try {

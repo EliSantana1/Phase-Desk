@@ -1,7 +1,11 @@
 #include "commandlineparser.h"
 
 #include <QCommandLineParser>
+#include <QPair>
 #include <QRegularExpression>
+
+#include <stdio.h>
+#include <stdlib.h>
 
 #if defined(Q_OS_WIN)
 #include <qt_windows.h>
@@ -111,7 +115,14 @@ public:
         if (!match.hasMatch()) {
             showError(QString("Invalid %1 format: %2").arg(name, value(name)));
         }
-        return qMakePair(match.captured(1).toInt(), match.captured(2).toInt());
+        bool widthOk = false;
+        bool heightOk = false;
+        int width = match.captured(1).toInt(&widthOk);
+        int height = match.captured(2).toInt(&heightOk);
+        if (!widthOk || !heightOk || width <= 0 || height <= 0) {
+            showError(QString("Invalid %1 value: %2").arg(name, value(name)));
+        }
+        return qMakePair(width, height);
     }
 
     void addFlagOption(QString name, QString descriptiveName)
@@ -432,10 +443,16 @@ QStringList StreamCommandLineParser::resolve(const QStringList &args, StreamingP
     // Resolve --fps option
     if (parser.isSet("fps")) {
         preferences->fps = parser.getIntOption("fps");
+        if (preferences->fps <= 0) {
+            parser.showError("FPS must be greater than 0");
+        }
         if (report && !inRange(preferences->fps, 10, 480)) {
             fprintf(stderr, "Warning: FPS is out of the supported range (10 - 480 FPS). Performance may suffer!\n");
         }
     }
+
+    // Resolve --yuv444 and --no-yuv444 options
+    preferences->enableYUV444 = parser.getToggleOptionValue("yuv444", preferences->enableYUV444);
 
     // --bitrate is resolved last, below: its default depends on the codec, HDR and 4:4:4.
 
@@ -524,9 +541,6 @@ QStringList StreamCommandLineParser::resolve(const QStringList &args, StreamingP
     // Resolve --hdr and --no-hdr options
     preferences->enableHdr = parser.getToggleOptionValue("hdr", preferences->enableHdr);
 
-    // Resolve --yuv444 and --no-yuv444 options
-    preferences->enableYUV444 = parser.getToggleOptionValue("yuv444", preferences->enableYUV444);
-    
     // Resolve --capture-system-keys option
     if (parser.isSet("capture-system-keys")) {
         preferences->captureSysKeysMode = mapValue(m_CaptureSysKeysModeMap, parser.getChoiceOptionValue("capture-system-keys"));

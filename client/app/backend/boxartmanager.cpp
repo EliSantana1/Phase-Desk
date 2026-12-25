@@ -1,9 +1,15 @@
 #include "boxartmanager.h"
 #include "../path.h"
 
+#include <QDir>
+#include <QFile>
+#include <QImage>
 #include <QImageReader>
-#include <QImageWriter>
+#include <QReadWriteLock>
+#include <QRunnable>
 #include <QSaveFile>
+
+static QReadWriteLock s_CacheLock;
 
 QSet<QString> BoxArtManager::s_Checked;
 QMutex BoxArtManager::s_CheckLock;
@@ -18,8 +24,9 @@ BoxArtManager::BoxArtManager(QObject *parent) :
     // and causing UI jank from constantly stalling to decode
     // new images.
     m_ThreadPool.setMaxThreadCount(4);
-    if (!m_BoxArtDir.exists()) {
-        m_BoxArtDir.mkpath(".");
+    QDir boxArtDir(m_BoxArtDir);
+    if (!boxArtDir.exists()) {
+        boxArtDir.mkpath(".");
     }
 }
 
@@ -37,7 +44,7 @@ QString boxArtFilePath(NvComputer* computer, int appId)
 } // namespace
 
 QString
-BoxArtManager::getFilePathForBoxArt(NvComputer* computer, int appId)
+BoxArtManager::getFilePathForBoxArt(QSharedPointer<NvComputer> computer, int appId)
 {
     QDir dir(Path::getBoxArtCacheDir());
 
@@ -46,7 +53,7 @@ BoxArtManager::getFilePathForBoxArt(NvComputer* computer, int appId)
         dir.mkpath(computer->uuid);
     }
 
-    return boxArtFilePath(computer, appId);
+    return boxArtFilePath(computer.data(), appId);
 }
 
 QUrl
@@ -65,7 +72,7 @@ class NetworkBoxArtLoadTask : public QObject, public QRunnable
     Q_OBJECT
 
 public:
-    NetworkBoxArtLoadTask(BoxArtManager* boxArtManager, NvComputer* computer, NvApp& app)
+    NetworkBoxArtLoadTask(BoxArtManager* boxArtManager, QSharedPointer<NvComputer> computer, NvApp& app)
         : m_Bam(boxArtManager),
           m_Computer(computer),
           m_App(app)
@@ -75,13 +82,13 @@ public:
     }
 
 signals:
-    void boxArtFetchCompleted(NvComputer* computer, NvApp app, QUrl image);
+    void boxArtFetchCompleted(QSharedPointer<NvComputer> computer, NvApp app, QUrl image);
 
 private:
     void run()
     {
         QUrl image = m_Bam->loadBoxArtFromNetwork(m_Computer, m_App.id);
-        if (image.isEmpty()) {
+        if (image.isEmpty() && !m_Computer->isDeleted()) {
             // Give it another shot if it fails once
             image = m_Bam->loadBoxArtFromNetwork(m_Computer, m_App.id);
         }
@@ -89,7 +96,7 @@ private:
     }
 
     BoxArtManager* m_Bam;
-    NvComputer* m_Computer;
+    QSharedPointer<NvComputer> m_Computer;
     NvApp m_App;
 };
 
@@ -128,34 +135,41 @@ bool BoxArtManager::needsRefresh(const QString& path)
     return size.isValid() && size.height() < MinCoverHeight;
 }
 
-QUrl BoxArtManager::loadBoxArt(NvComputer* computer, NvApp& app)
+QUrl BoxArtManager::loadBoxArt(QSharedPointer<NvComputer> computer, NvApp& app)
 {
-    // Try to open the cached file if it exists and contains data
-    QFile cacheFile(getFilePathForBoxArt(computer, app.id));
-    if (cacheFile.exists() && cacheFile.size() > 0) {
-        if (needsRefresh(cacheFile.fileName())) {
-            startFetch(computer, app);
-
-            // Keep showing what we have while the better one downloads — a small cover
-            // beats the placeholder — but hand back a URL that differs from the one the
-            // next call will produce.
-            //
-            // ⚠️ That difference is the whole mechanism. QML caches a pixmap against its
-            // full URL, so a file replaced under the same name is never re-read and the
-            // refreshed cover would only appear on the next launch. When the download
-            // lands, boxArtLoadComplete makes the view ask again; needsRefresh() has
-            // already recorded this path, so that call returns the bare file URL — a
-            // different URL, hence a reload. The query itself is dropped when the URL is
-            // turned back into a path, so the same file is opened either way.
-            //
-            // Deliberately confined to this branch: a cover that does not need refreshing
-            // is served exactly as before, so if this ever stops working it can only
-            // affect covers that were already wrong.
-            QUrl url = QUrl::fromLocalFile(cacheFile.fileName());
-            url.setQuery(QStringLiteral("refresh=1"));
-            return url;
+    {
+        QReadLocker lock(&s_CacheLock);
+        if (computer->isDeleted()) {
+            return QUrl("qrc:/res/no_app_image.png");
         }
-        return QUrl::fromLocalFile(cacheFile.fileName());
+
+        // Try to open the cached file if it exists and contains data
+        QFile cacheFile(getFilePathForBoxArt(computer, app.id));
+        if (cacheFile.exists() && cacheFile.size() > 0) {
+            if (needsRefresh(cacheFile.fileName())) {
+                startFetch(computer, app);
+
+                // Keep showing what we have while the better one downloads — a small cover
+                // beats the placeholder — but hand back a URL that differs from the one the
+                // next call will produce.
+                //
+                // ⚠️ That difference is the whole mechanism. QML caches a pixmap against its
+                // full URL, so a file replaced under the same name is never re-read and the
+                // refreshed cover would only appear on the next launch. When the download
+                // lands, boxArtLoadComplete makes the view ask again; needsRefresh() has
+                // already recorded this path, so that call returns the bare file URL — a
+                // different URL, hence a reload. The query itself is dropped when the URL is
+                // turned back into a path, so the same file is opened either way.
+                //
+                // Deliberately confined to this branch: a cover that does not need refreshing
+                // is served exactly as before, so if this ever stops working it can only
+                // affect covers that were already wrong.
+                QUrl url = QUrl::fromLocalFile(cacheFile.fileName());
+                url.setQuery(QStringLiteral("refresh=1"));
+                return url;
+            }
+            return QUrl::fromLocalFile(cacheFile.fileName());
+        }
     }
 
     // If we get here, we need to fetch asynchronously.
@@ -167,8 +181,9 @@ QUrl BoxArtManager::loadBoxArt(NvComputer* computer, NvApp& app)
     return QUrl("qrc:/res/no_app_image.png");
 }
 
-void BoxArtManager::deleteBoxArt(NvComputer* computer)
+void BoxArtManager::deleteBoxArt(QSharedPointer<NvComputer> computer)
 {
+    QWriteLocker lock(&s_CacheLock);
     QDir dir(Path::getBoxArtCacheDir());
 
     // Delete everything in this computer's box art directory
@@ -177,47 +192,55 @@ void BoxArtManager::deleteBoxArt(NvComputer* computer)
     }
 }
 
-void BoxArtManager::startFetch(NvComputer* computer, NvApp& app)
+void BoxArtManager::startFetch(QSharedPointer<NvComputer> computer, NvApp& app)
 {
-    // One download per cover at a time (6.4.0): a second request while the first is running
-    // is answered by the first one's boxArtLoadComplete, which refreshes every view of it.
-    const QString path = boxArtFilePath(computer, app.id);
-    if (m_InFlight.contains(path)) {
+    // One download per cover at a time: a second request while the first is running is
+    // answered by the first one's boxArtLoadComplete, which refreshes every view of it.
+    QPair<QString, int> fetchKey(computer->uuid, app.id);
+    if (m_PendingFetches.contains(fetchKey)) {
         return;
     }
-    m_InFlight.insert(path);
+    m_PendingFetches.insert(fetchKey);
     m_ThreadPool.start(new NetworkBoxArtLoadTask(this, computer, app));
 }
 
-void BoxArtManager::handleBoxArtLoadComplete(NvComputer* computer, NvApp app, QUrl image)
+void BoxArtManager::handleBoxArtLoadComplete(QSharedPointer<NvComputer> computer, NvApp app, QUrl image)
 {
-    m_InFlight.remove(boxArtFilePath(computer, app.id));
+    m_PendingFetches.remove(qMakePair(computer->uuid, app.id));
 
-    if (!image.isEmpty()) {
+    if (!image.isEmpty() && !computer->isDeleted()) {
         emit boxArtLoadComplete(computer, app, image);
     }
 }
 
-QUrl BoxArtManager::loadBoxArtFromNetwork(NvComputer* computer, int appId)
+QUrl BoxArtManager::loadBoxArtFromNetwork(QSharedPointer<NvComputer> computer, int appId)
 {
-    NvHTTP http(computer);
+    if (computer->isDeleted()) {
+        return QUrl();
+    }
 
-    QString cachePath = getFilePathForBoxArt(computer, appId);
+    NvHTTP http(computer.data());
+
     QImage image;
     try {
         image = http.getBoxArt(appId);
     } catch (...) {}
 
-    // Cache the box art on disk if it loaded.
-    //
-    // ⚠️ Through QSaveFile (6.4.0): written beside the cover and renamed over it only when
-    // complete. QImage::save() truncated the file the view might be reading at that moment
-    // — the "Unable to read image data" on the host page — and a failed write could leave a
-    // zero-byte file. Now a reader sees the old cover or the new one, never half of either,
-    // and a failed commit leaves the old cover where it was.
+    // Cache the box art on disk atomically if it loaded
     if (!image.isNull()) {
-        QSaveFile file(cachePath);
-        if (file.open(QIODevice::WriteOnly) && image.save(&file, "PNG") && file.commit()) {
+        QReadLocker lock(&s_CacheLock);
+        if (computer->isDeleted()) {
+            return QUrl();
+        }
+
+        QDir boxArtDir(m_BoxArtDir);
+        if (!boxArtDir.mkpath(computer->uuid) && !QDir(boxArtDir.filePath(computer->uuid)).exists()) {
+            return QUrl();
+        }
+
+        QString cachePath = getFilePathForBoxArt(computer, appId);
+        QSaveFile saveFile(cachePath);
+        if (saveFile.open(QIODevice::WriteOnly) && image.save(&saveFile, "PNG") && saveFile.commit()) {
             return QUrl::fromLocalFile(cachePath);
         }
     }

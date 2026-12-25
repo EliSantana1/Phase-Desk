@@ -8,6 +8,7 @@
 #include <QHash>
 #include <QStringList>
 #include <QVariant>
+#include <QVector>
 
 class AppModel : public QAbstractListModel
 {
@@ -60,6 +61,9 @@ public:
     bool remoteMonitorActive() const { return m_RemoteMonitorActive; }
 
     // Must be called before any QAbstractListModel functions
+    // Moonlight's form. Phase Desk's screens name a PC by its row, so only that one is callable from QML.
+    void initialize(ComputerManager* computerManager, QString computerUuid, bool showHiddenGames);
+    // Phase Desk's screens name the computer by its row.
     Q_INVOKABLE void initialize(ComputerManager* computerManager, int computerIndex, bool showHiddenGames);
 
     Q_INVOKABLE Session* createSessionForApp(int appIndex);
@@ -89,9 +93,9 @@ public:
     virtual QHash<int, QByteArray> roleNames() const override;
 
 private slots:
-    void handleComputerStateChanged(NvComputer* computer);
+    void handleComputerStateChanged(QSharedPointer<NvComputer> computer);
 
-    void handleBoxArtLoaded(NvComputer* computer, NvApp app, QUrl image);
+    void handleBoxArtLoaded(QSharedPointer<NvComputer> computer, NvApp app, QUrl image);
 
 signals:
     void computerLost();
@@ -132,10 +136,7 @@ private:
 
     bool isAppCurrentlyVisible(const NvApp& app);
 
-    // Both were uninitialised until 04/08/2026 and read as garbage before initialize() ran.
-    // Harmless while nothing looked at them first — and then the re-initialise guard in
-    // initialize() did exactly that, and crashed on whatever the pointer happened to be.
-    NvComputer* m_Computer = nullptr;
+    QSharedPointer<NvComputer> m_Computer;
     BoxArtManager m_BoxArtManager;
     ComputerManager* m_ComputerManager = nullptr;
     QVector<NvApp> m_VisibleApps, m_AllApps;

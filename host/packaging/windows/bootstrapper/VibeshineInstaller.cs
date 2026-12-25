@@ -7285,6 +7285,7 @@ namespace VibepolloInstaller {
           "sunshine_state.json",
           "sunshine_state.json.bak",
           "vibeshine_state.json",
+          "vibeshine_state.json.bak",
           "virtual_display_cache.json",
           "nvprefs_undo.json",
           "sunshine_playnite.log",
@@ -7937,6 +7938,9 @@ namespace VibepolloInstaller {
 
       try {
         var lines = File.ReadAllLines(installLogPath);
+        if (lines.Any(line => line.IndexOf("CustomAction InstallBundledDrivers returned actual error code", StringComparison.OrdinalIgnoreCase) >= 0)) {
+          failures.Add("Bundled driver setup did not complete. See the driver action details in the installation log.");
+        }
         foreach (var displayAction in new[] { "InstallVirtualDisplayDriver", "InstallSudovda" }) {
           var displayLines = GetDisplayDriverLogLines(lines, displayAction, installVirtualDisplayDriver);
           var virtualDisplayDriverFailed = displayLines.Any(line =>
@@ -7980,6 +7984,14 @@ namespace VibepolloInstaller {
           if (!string.IsNullOrWhiteSpace(detail)) {
             failures.Add("Gamepad driver detail: " + detail);
           }
+        }
+
+        var mapperWarning = lines.FirstOrDefault(line => !string.IsNullOrWhiteSpace(line)
+          && line.IndexOf("VIRTUAL_MOUSE_MAPPER_WARNING:", StringComparison.OrdinalIgnoreCase) >= 0);
+        if (mapperWarning != null) {
+          var marker = "VIRTUAL_MOUSE_MAPPER_WARNING:";
+          failures.Add("Ordered virtual mouse mapper unavailable. Base gamepad setup was handled independently.");
+          failures.Add("Mouse mapper detail: " + mapperWarning.Substring(mapperWarning.IndexOf(marker, StringComparison.OrdinalIgnoreCase) + marker.Length).Trim());
         }
 
         var usbIpTransportFailed = lines.Any(line =>

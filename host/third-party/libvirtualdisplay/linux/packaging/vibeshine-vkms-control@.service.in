@@ -1,5 +1,5 @@
 [Unit]
-Description=Phase Desk virtual-display control connection
+Description=Vibeshine virtual-display control connection
 Requires=vibeshine-vkms.service
 After=vibeshine-vkms.service
 # Let an admitted connector request finish before the machine host completes

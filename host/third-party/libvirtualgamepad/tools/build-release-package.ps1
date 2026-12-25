@@ -8,9 +8,7 @@ param(
     [string] $MSBuildPath,
     [string] $InfVerifPath,
     [string] $Inf2CatPath,
-    [string] $SignToolPath,
-    [uint16] $KeyboardMouseVendorId = 0,
-    [uint16] $KeyboardMouseProductId = 0
+    [string] $SignToolPath
 )
 
 Set-StrictMode -Version Latest
@@ -120,9 +118,6 @@ $driverVer = "$commitDate,0.1.0.$revision"
 $protocolVersion = Get-ProtocolVersion -HeaderPath (Join-Path $RepoRoot 'include/libvirtualgamepad/protocol.h')
 
 $expectedPayload = @(
-    'mouse_mapper/VibeshineVhfMouseMapper.cat',
-    'mouse_mapper/VibeshineVhfMouseMapper.inf',
-    'mouse_mapper/VibeshineVhfMouseMapper.sys',
     'driver/VibeshineVhfGamepad.cat',
     'driver/VibeshineVhfGamepad.dll',
     'driver/VibeshineVhfGamepad.inf',
@@ -130,9 +125,6 @@ $expectedPayload = @(
     'tools/VibeshineVhfGamepadDeviceSetup.exe'
 )
 $expectedManifestFiles = @(
-    'mouse_mapper/VibeshineVhfMouseMapper.cat',
-    'mouse_mapper/VibeshineVhfMouseMapper.inf',
-    'mouse_mapper/VibeshineVhfMouseMapper.sys',
     'driver/VibeshineVhfGamepad.cat',
     'driver/VibeshineVhfGamepad.dll',
     'driver/VibeshineVhfGamepad.inf',
@@ -143,16 +135,10 @@ $signedDownstream = @(
     'tools/VibeshineVhfGamepadDeviceSetup.exe'
 )
 $unsignedPayloads = @(
-    'mouse_mapper/VibeshineVhfMouseMapper.cat',
-    'mouse_mapper/VibeshineVhfMouseMapper.sys',
     'driver/VibeshineVhfGamepad.cat',
     'driver/VibeshineVhfGamepad.dll',
     'tools/VibeshineVhfGamepadDeviceSetup.exe'
 )
-
-$expectedPayload = @($expectedPayload | Sort-Object)
-$expectedManifestFiles = @($expectedManifestFiles | Sort-Object)
-$unsignedPayloads = @($unsignedPayloads | Sort-Object)
 
 $workRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("libvirtualgamepad-release-" + [guid]::NewGuid().ToString('N'))
 $packageDir = Join-Path $workRoot 'package'
@@ -166,8 +152,6 @@ try {
         DriverVer = $driverVer
         PackageDir = $packageDir
         SigningMode = 'Release'
-        KeyboardMouseVendorId = $KeyboardMouseVendorId
-        KeyboardMouseProductId = $KeyboardMouseProductId
         CatalogGenerationEvidencePath = $catalogGenerationEvidencePath
     }
     foreach ($parameter in @('MSBuildPath', 'InfVerifPath', 'Inf2CatPath')) {
@@ -206,11 +190,7 @@ try {
         $manifest.driver_ver -cne $driverVer -or
         $manifest.platform -cne 'x64' -or
         $manifest.protocol_version -ne $protocolVersion -or
-        $manifest.signing.channel -cne 'msi-request-signing' -or
-        $manifest.features.mouse_mapper -ne 1 -or
-        $manifest.mouse_mapper.kernel_signing -cne 'unsigned-producer' -or
-        $manifest.mouse_mapper.vendor_id -ne $KeyboardMouseVendorId -or
-        $manifest.mouse_mapper.product_id -ne $KeyboardMouseProductId) {
+        $manifest.signing.channel -cne 'msi-request-signing') {
         throw 'manifest.json metadata does not match the tagged source and release contract.'
     }
     Assert-ExactList -Actual @($manifest.signing.signed_downstream) -Expected $signedDownstream -Name 'Manifest signed_downstream'
@@ -220,14 +200,10 @@ try {
         throw 'manifest.json does not record fresh Inf2Cat catalog membership evidence.'
     }
     $expectedMembershipFiles = @(
-    'mouse_mapper/VibeshineVhfMouseMapper.cat',
-    'mouse_mapper/VibeshineVhfMouseMapper.inf',
-    'mouse_mapper/VibeshineVhfMouseMapper.sys',
         'driver/VibeshineVhfGamepad.cat',
         'driver/VibeshineVhfGamepad.dll',
         'driver/VibeshineVhfGamepad.inf'
     )
-    $expectedMembershipFiles = @($expectedMembershipFiles | Sort-Object)
     $membershipFileNames = @($manifest.signing.catalog_membership.files.PSObject.Properties.Name | Sort-Object)
     Assert-ExactList -Actual $membershipFileNames -Expected $expectedMembershipFiles -Name 'Catalog membership file list'
 
@@ -305,8 +281,6 @@ try {
             path = 'manifest.json'
             sha256 = $manifestHash
         }
-        features = $manifest.features
-        mouse_mapper = $manifest.mouse_mapper
         layout = $expectedPayload
         signing = [ordered]@{
             channel = 'msi-request-signing'

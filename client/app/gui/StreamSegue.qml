@@ -220,6 +220,7 @@ Item {
                               "appName":           appName,
                               "boxArt":            boxArt,
                               "onQuitSucceededFn": onSessionEndedFn,
+                              "finishingSession":  session,
                               // From the stream: the window comes back on black, and the
                               // quit curtain rises out of it.
                               "entrance":          "rise",
@@ -371,14 +372,6 @@ Item {
         }
     }
 
-    function sessionReadyForDeletion()
-    {
-        // Garbage collect the Session object since it's pretty heavyweight
-        // and keeps other libraries (like SDL_TTF) around until it is deleted.
-        session = null
-        gc()
-    }
-
     // Replace this segue with a fresh one that resumes the same app. Called a
     // short moment after a transient "no video from host" failure so the host's
     // display/encoder has time to finish warming up.
@@ -467,6 +460,16 @@ Item {
 
         // Re-enable GUI gamepad usage now
         SdlGamepadKeyNavigation.enable()
+
+        // Disconnect signals from the Session object
+        if (session) {
+            session.stageStarting.disconnect(stageStarting)
+            session.stageFailed.disconnect(stageFailed)
+            session.connectionStarted.disconnect(connectionStarted)
+            session.displayLaunchError.disconnect(displayLaunchError)
+            session.quitStarting.disconnect(quitStarting)
+            session.sessionFinished.disconnect(sessionFinished)
+        }
     }
 
     // 7.0.0: from Activating, the START of the push. The page underneath stays up for the fade
@@ -500,7 +503,6 @@ Item {
         session.launchNotice.connect(launchNotice)
         session.quitStarting.connect(quitStarting)
         session.sessionFinished.connect(sessionFinished)
-        session.readyForDeletion.connect(sessionReadyForDeletion)
         session.launchReady.connect(launchReady)
 
         // Ensure the SystemProperties async thread is finished,
@@ -609,7 +611,6 @@ Item {
             // Initialize the session and probe for host/client capabilities
             if (!session.initialize(window)) {
                 sessionFinished(0);
-                sessionReadyForDeletion();
                 return;
             }
 

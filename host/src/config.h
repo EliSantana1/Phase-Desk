@@ -235,7 +235,7 @@ namespace config {
       bool config_revert_on_disconnect;  ///< Specify whether to revert display configuration on client disconnect.
       int paused_virtual_display_timeout_secs;  ///< Optional delay before virtual display cleanup while stream is paused (0 keeps alive).
       enum class helper_engine_e : int {
-        automatic,  ///< v2 engine on pre-release builds, legacy engine on stable releases.
+        automatic,  ///< Use the default v2 state-machine engine.
         v2,  ///< Always use the v2 state-machine engine.
         legacy  ///< Always use the legacy engine.
       };
@@ -276,7 +276,6 @@ namespace config {
     bool auto_capture;
     bool sink_capture_only;  ///< Capture the selected Windows audio sink without changing default outputs.
     std::string format {"opus"};  ///< Encoded stream format: Opus, AC-3, or E-AC-3.
-    bool high_quality_audio {false};  ///< Higher bitrate for negotiated Dolby streams; ignored for Opus.
   };
 
   constexpr int ENCRYPTION_MODE_NEVER = 0;  // Never use video encryption, even if the client supports it
@@ -549,6 +548,8 @@ namespace config {
   extern stream_t stream;
   // One snapshot of the last completed apply; 0 preserves ENet defaults.
   std::chrono::milliseconds get_control_peer_timeout();
+  // Last completed apply, sampled when a PyroWave session creates its encoder.
+  bool get_pyrowave_high_priority();
   extern nvhttp_t nvhttp;
   extern input_t input;
   extern frame_limiter_t frame_limiter;
@@ -568,6 +569,9 @@ namespace config {
    */
   bool portable_mode();
   std::unordered_map<std::string, std::string> parse_config(const std::string_view &file_content);
+#ifdef _WIN32
+  bool vulkan_hdr_layer_preference(std::string_view file_content);
+#endif
 
   /**
    * Merge one raw configuration layer into another while treating the Windows
@@ -584,6 +588,9 @@ namespace config {
   bool adapter_config_overrides_compatible_with_active(
     const std::unordered_map<std::string, std::string> &requested_overrides
   );
+
+  // Resolve Stream Audio over the file + CLI settings using this request's merged app/client overrides.
+  bool stream_audio_for_session(const std::unordered_map<std::string, std::string> &overrides);
 
   // Resolve only this session's app/client layers over file + CLI settings.
   // Never inherit the shared capture owner's process-wide runtime overrides.
@@ -618,13 +625,17 @@ namespace config {
 
   void set_runtime_output_name_override(std::optional<std::string> output_name);
   std::optional<std::string> runtime_output_name_override();
+  /** Connector claimed by the exclusive Linux game that owns the current output override. */
+  std::optional<std::string> exclusive_private_capture_output();
   std::string get_active_output_name();
 
   // A recovery worker can publish a temporary virtual-output override.  The
   // lease makes rollback conditional so an older recovery cannot erase an
   // override installed by a newer session.
   using runtime_output_override_lease_t = std::uint64_t;
-  runtime_output_override_lease_t set_runtime_output_name_override_with_lease(std::string output_name);
+  runtime_output_override_lease_t set_runtime_output_name_override_with_lease(std::string output_name, std::optional<std::string> exclusive_private_capture = std::nullopt);
+  // Only a retained private selection can be replaced on physical resume.
+  runtime_output_override_lease_t replace_retained_private_capture(std::optional<std::string> physical_output);
   bool clear_runtime_output_name_override_if_lease(runtime_output_override_lease_t lease);
 
 #ifdef _WIN32

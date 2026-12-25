@@ -13,6 +13,10 @@
 #include <QtMath>
 #include <atomic>
 
+#include <QString>
+
+#include <string.h>
+
 using namespace Overlay;
 
 /*

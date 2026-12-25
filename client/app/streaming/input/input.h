@@ -5,6 +5,9 @@
 
 #include "SDL_compat.h"
 
+#include <QSet>
+#include <QStringList>
+
 struct GamepadState {
     SDL_GameController* controller;
     SDL_JoystickID jsId;
@@ -18,6 +21,7 @@ struct GamepadState {
 
     SDL_TimerID mouseEmulationTimer;
     uint32_t lastStartDownTime;
+    uint32_t emulatedMouseButtons;
 
     bool clickpadButtonEmulationEnabled;
     bool emulatedClickpadButtonDown;
@@ -60,6 +64,7 @@ struct GamepadState {
 
 // SDL user event: the pointer has rested on an edge of the stream (SdlInputHandler).
 #define SDL_CODE_POINTER_EDGE_REPEAT 108
+#define SDL_CODE_MOUSE_EMULATION_TICK 200
 
 class SdlInputHandler
 {
@@ -111,6 +116,8 @@ public:
 
     void handleTouchFingerEvent(SDL_TouchFingerEvent* event);
 
+    void handleMouseEmulationTick(int slot);
+
     int getAttachedGamepadMask();
 
     // 8.4.0: Mouse control from the Stream Settings panel, while streaming. Off also ends a
@@ -118,6 +125,8 @@ public:
     void setGamepadMouse(bool on);
 
     void raiseAllKeys();
+
+    void releaseAllEmulatedMouseButtons();
 
     void notifyMouseLeave();
 
@@ -218,6 +227,8 @@ private:
     void disableTouchFeedback();
 
     void handleRelativeFingerEvent(SDL_TouchFingerEvent* event);
+
+    void releasePendingMouseCapture();
 
     void performSpecialKeyCombo(KeyCombo combo);
 

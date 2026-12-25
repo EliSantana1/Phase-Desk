@@ -1,5 +1,5 @@
 [Unit]
-Description=Phase Desk virtual-display control socket
+Description=Vibeshine virtual-display control socket
 PartOf=vibeshine-vkms.service
 
 [Socket]

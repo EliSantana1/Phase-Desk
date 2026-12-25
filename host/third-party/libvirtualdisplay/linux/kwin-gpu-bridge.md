@@ -6,7 +6,7 @@ other processes pass through unchanged and compositor children do not inherit
 the preload.
 
 For KWin's recognized legacy GBM allocator ABI (including KWin 6.7), the
-bridge gives a Phase Desk faux KMS device a GBM allocator opened on a real
+bridge gives a Vibeshine faux KMS device a GBM allocator opened on a real
 NVIDIA render node. The original KMS fd remains the output's scanout endpoint.
 Physical DRM devices, libdrm identities and enumeration order are unchanged.
 KWin and EGL use their normal per-output GPU import path. This also avoids advertising the virtual card as a second copy of an
@@ -22,7 +22,7 @@ allocation keep the NVIDIA render fd. This scope is thread-local and restored
 after nested or failed allocations. Physical seat allocators retain their fds.
 
 KWin 6.8 also resolves each display's compatible render device independently
-of its GBM allocator. For the Phase Desk faux device alone, the bridge asks
+of its GBM allocator. For the Vibeshine faux device alone, the bridge asks
 KWin's compatibility policy for the same verified NVIDIA render device. The
 physical seat and libdrm device identities are unchanged. If that renderer is
 unavailable, KWin's original compatibility policy remains the fallback. Merely
@@ -30,15 +30,11 @@ testing direct GBM allocation does not cover this decision: validation must
 also exercise KWin's GPU manager and the selected output renderer.
 
 The native shim requires the installed public KWin 6.8 headers and Qt Core at
-build time. At runtime it checks that the KWin library is a patch release of the
-same reviewed minor release (`libkwin.so.6.8.<patch>`) before reading
-`GraphicsBufferOptions`; the allocator and GPU-manager headers it reads are
-identical across KWin 6.8.0-6.8.4, and distributions ship patch releases often.
-Another minor release or an unknown allocator ABI preserves native allocation
-until the bridge is rebuilt and validated. A KWin minor update without a
-rebuilt bridge can therefore return virtual capture to software buffers (KWin
-logs "[vibeshine-kwin-gpu] preserving native KMS allocator for current KWin
-ABI"). The bridge still removes the preload
+build time. At runtime it checks the exact KWin library filename used at build
+time before reading `GraphicsBufferOptions`. A different library or unknown
+allocator ABI preserves native allocation until the bridge is rebuilt and
+validated. Updating KWin without rebuilding the bridge can therefore return
+virtual capture to software buffers. The bridge still removes the preload
 environment before compositor children start. Physical GPU allocators and DRM
 permissions are unchanged. A running compositor must
 restart through the normal logout/reboot cycle to load an updated bridge;
@@ -63,7 +59,7 @@ setting. These settings take effect when the corresponding compositor next
 starts. No monitor or dummy plug is required by the bridge. An unrelated seat
 GPU, including a VM's Virtio console, retains its own GBM device.
 
-`VIBESHINE_KWIN_RENDER_PCI` selects **virtual-output rendering**. Phase Desk's
+`VIBESHINE_KWIN_RENDER_PCI` selects **virtual-output rendering**. Vibeshine's
 `adapter_name` selects **capture/encoding** and must not implicitly change the
 compositor's seat primary. To use the same GPU for both, resolve the chosen
 render node's `/sys/class/drm/renderD*/device` to its PCI identity and configure

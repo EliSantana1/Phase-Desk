@@ -212,9 +212,6 @@ namespace VDISPLAY {
     std::optional<std::string> device_id;
     std::optional<std::wstring> monitor_device_path;
     bool confirmed_active_at_schedule = false;
-    // The session switched every other display off. The monitor then keeps
-    // that layout when Windows loads a different one after a hotplug.
-    bool exclusive_layout = false;
     unsigned int max_attempts = 3;
     // A successful callback may publish state (such as a runtime output
     // override) before the monitor makes its final cancellation decision.
@@ -370,9 +367,10 @@ namespace VDISPLAY {
    * @details Encoder capability validation uses synthetic surfaces and does not
    *          wait for this target to receive a GDI/DXGI capture identity.
    *          ready_for_capture() reports the separate publication state.
+   * @param startup_probe Allows temporary creation only for the bounded startup probe.
    * @return Driver ownership and the currently observed capture readiness.
    */
-  ensure_display_result ensure_display(const std::optional<LUID> &required_adapter_luid = std::nullopt);
+  ensure_display_result ensure_display(const std::optional<LUID> &required_adapter_luid = std::nullopt, bool startup_probe = false);
 
   /**
    * @brief Resolve an exact Windows device id to a usable GDI display name.
