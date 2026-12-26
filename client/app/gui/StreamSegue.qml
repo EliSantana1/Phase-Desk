@@ -40,6 +40,9 @@ Item {
     property string stageText : isResume ? qsTr("Resuming the session…") : qsTr("Connecting…")
     property bool isResume : false
     property bool quitAfter : false
+    // Set by quitStarting(), just before this screen is replaced with the "Ending the session"
+    // screen: sessionFinished() then has to stay connected (see StackView.onDeactivating).
+    property bool _endingScreenUp: false
 
     // ── The way out, and when it is worth offering ────────────────────────────
     property bool _revealed : false
@@ -213,6 +216,7 @@ Item {
         // which meant quitting from inside the stream (the common way to stop) recorded nothing
         // at all. That is why the "put the host's link back?" prompt never appeared: it is armed
         // by a session having ended, and this path never said one had.
+        _endingScreenUp = true
         var component = Qt.createComponent("QuitSegue.qml")
         // Avoid the push transition animation
         stackView.replace(stackView.currentItem,
@@ -468,7 +472,14 @@ Item {
             session.connectionStarted.disconnect(connectionStarted)
             session.displayLaunchError.disconnect(displayLaunchError)
             session.quitStarting.disconnect(quitStarting)
-            session.sessionFinished.disconnect(sessionFinished)
+            // Phase Desk replaces this screen with the "Ending the session" screen
+            // (quitStarting()), and sessionFinished() is what closes that one. Moonlight,
+            // where this block comes from, keeps its stream screen up instead. So when this
+            // screen was handed over, sessionFinished stays connected: 0.1.7 cut it here, and
+            // the window stayed on "Ending the session" for ever.
+            if (!_endingScreenUp) {
+                session.sessionFinished.disconnect(sessionFinished)
+            }
         }
     }
 
