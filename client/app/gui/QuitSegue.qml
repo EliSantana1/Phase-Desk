@@ -94,13 +94,15 @@ Item {
             var sessionToStart = nextSession
             nextSession = null
             var component = Qt.createComponent("StreamSegue.qml")
-            stackView.replace(component, {
+            // Made here and then handed over, for the reason given in CliStartStreamSegue.qml.
+            var segue = component.createObject(stackView, {
                 "appName":          nextAppName,
                 "boxArt":           nextBoxArt,
                 "session":          sessionToStart,
                 "hostName":         hostName,
                 "onSessionEndedFn": nextSessionEndedFn
             })
+            stackView.replace(segue)
         }
         else {
             stackView.pop()

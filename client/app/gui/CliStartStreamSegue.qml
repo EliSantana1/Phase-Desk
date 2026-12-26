@@ -19,7 +19,13 @@ Item {
         if (typeof pdSessionVd !== "undefined" && pdSessionVd >= 0) session.setVirtualDisplayRequest(pdSessionVd)
         if (typeof pdSessionResume !== "undefined" && pdSessionResume) session.setForceResume(true)
         var component = Qt.createComponent("StreamSegue.qml")
-        stackView.push(component, {
+        // Made here and then handed to the StackView, never stackView.push(component, ...):
+        // a StackView destroys a screen it made itself as soon as that screen is replaced,
+        // and StreamSegue.quitStarting() replaces this one with the "Ending the session"
+        // screen while its sessionFinished() still has to run to close this window.
+        // Moonlight lets the StackView make it because it never replaces its stream screen.
+        // 0.1.7 and 0.1.8 did it Moonlight's way: the window stayed on "Ending the session".
+        var segue = component.createObject(stackView, {
             "appName": appName,
             "session": session,
             // The cover and its blurred background, as a launch from the host page has them.
@@ -27,6 +33,7 @@ Item {
             "isResume": isResume,
             "quitAfter": true
         })
+        stackView.push(segue)
     }
 
     // A session window tells the main window, whose card shows it; this window then closes.
