@@ -8,11 +8,10 @@
         "--share=ipc",
         "--share=network",
         "--socket=wayland",
+        "--socket=fallback-x11",
         "--socket=pulseaudio",
         "--device=dri",
-        "--env=SDL_VIDEODRIVER=wayland",
-        "--env=SDL_VIDEO_DRIVER=wayland",
-        "--env=QT_QPA_PLATFORM=wayland",
+        "--env=QT_QPA_PLATFORM=wayland;xcb",
         "--env=QML_DISABLE_DISK_CACHE=1"
     ],
     "build-options": {
