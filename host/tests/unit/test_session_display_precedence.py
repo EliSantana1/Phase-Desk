@@ -44,28 +44,11 @@ def through_metadata(text, start, end):
     return text[start:end] + '\n'
 
 app_fields = through_metadata(launch, app_start, app_end)
-web_start = webrtc.index('            launch_session->virtual_display = app_ctx->virtual_screen')
-web_client_start = webrtc.index('      if (!requested_uuid.empty()) {\n        nvhttp::apply_client_display_routing')
-web_client_fields = webrtc[web_client_start:webrtc.index('      launch_session->width =', web_client_start)]
-web_target_start = webrtc.index('      bool config_requests_virtual =')
-web_target_fields = webrtc[web_target_start:webrtc.index('      const auto requested_virtual_display_mode', web_target_start)]
 virtual_display_header = (source / 'platform/windows/virtual_display.h').read_text()
 sudovda_selection = next(line for line in virtual_display_header.splitlines()
                          if 'SUDOVDA_VIRTUAL_DISPLAY_SELECTION = ' in line)
-web_physical_resolution = production_function(
-    webrtc, 'if (!request_virtual_display && session->display_preparation_client_virtual_override == false)')
-assert webrtc.index(web_physical_resolution) < webrtc.index('proc::proc.execute(*app_iter, launch_session)')
 process = (source / 'process.cpp').read_text()
 assert 'if (!launch_session->virtual_display_request_resolved)' in process
-web_end = webrtc.index('            launch_session->app_metadata = std::move(metadata);', web_start)
-web_metadata_start = webrtc.rindex('            metadata.virtual_screen =', 0, web_start)
-web_metadata = webrtc[web_metadata_start:webrtc.index(';', web_metadata_start) + 1] + '\n'
-web_fields = web_metadata + through_metadata(webrtc, web_start, web_end)
-web_finalizer = ''
-web_marker = '      // Resolve display preparation after client and application fields.'
-if web_marker in webrtc:
-    start = webrtc.index(web_marker)
-    web_finalizer = webrtc[start:webrtc.index('      auto key = crypto::rand(16);', start)]
 # The assembly finalizer belongs after both representations have been merged.
 finalizer = ''
 marker = '    // Resolve display preparation after client and application fields.'
@@ -178,26 +161,8 @@ auto assemble_resume(Client client, App app, const std::unordered_map<std::strin
 """ + resume_fields + resume_finalize + r"""
  return launch_session;
 }
-auto assemble_webrtc(Client client, App app) {
- rtsp_stream::launch_session_t::app_metadata_t metadata {};
- auto launch_session = std::make_shared<rtsp_stream::launch_session_t>();
- auto app_ctx = std::make_shared<App>(app);
- const std::string requested_uuid = "paired-client";
- SessionOptions options {requested_uuid};
- nvhttp::client_overrides = client.config_overrides;
- nvhttp::paired_display = client;
-""" + web_client_fields + web_fields + web_finalizer + r"""
- return launch_session;
-}
 namespace VDISPLAY {
 """ + sudovda_selection + r"""
-}
-bool web_requests_virtual(const std::shared_ptr<rtsp_stream::launch_session_t> &session) {
-""" + web_target_fields + r"""
- return request_virtual_display;
-}
-void finish_web_display_route(const std::shared_ptr<rtsp_stream::launch_session_t> &session, bool request_virtual_display) {
-""" + web_physical_resolution + r"""
 }
 auto linux_preparation(const rtsp_stream::launch_session_t &session) {
 """ + linux_fields + r"""
@@ -235,15 +200,6 @@ int main() {
    count += 2;
    if (resume_helper.effective_video_config_.dd.configuration_option != expected_windows) { std::cerr << "FAIL resume " << name << "\n"; ++failed; }
    if (linux_preparation(*resumed) != expected) { std::cerr << "FAIL Linux resume " << name << "\n"; ++failed; }
-   if (args.empty() && !app.virtual_display) {
-     auto web_session = assemble_webrtc(client, app);
-     web_session->virtual_display = virtual_target;
-     display_helper_integration::helpers::SessionDisplayConfigurationHelper web_helper(config::video, *web_session);
-     ++count;
-     if (web_helper.effective_video_config_.dd.configuration_option != expected_windows) { std::cerr << "FAIL WebRTC " << name << "\n"; ++failed; }
-     ++count;
-     if (linux_preparation(*web_session) != expected) { std::cerr << "FAIL Linux WebRTC " << name << "\n"; ++failed; }
-   }
  };
  check("physical inherited VerifyOnly", {}, {}, Prep::verify_only, {}, false);
  check("automatic Windows virtual layout uses inherited VerifyOnly", {}, {}, Prep::verify_only, {}, true, Prep::ensure_active);
@@ -262,12 +218,6 @@ int main() {
  check("legacy app virtual-screen beats global VerifyOnly", {}, app, Prep::ensure_active);
  app = {}; app.virtual_display = true;
  check("Vibepollo legacy app virtual-display beats global VerifyOnly", {}, app, Prep::ensure_active);
- const auto legacy_browser_app = assemble_webrtc({}, app);
- ++count;
- if (legacy_browser_app->virtual_display || legacy_browser_app->app_metadata->virtual_screen ||
-     linux_preparation(*legacy_browser_app) != Prep::verify_only) {
-   std::cerr << "FAIL browser app with only the legacy virtual-display field must preserve Linux physical capture\n"; ++failed;
- }
  Client client; client.virtual_display_mode_override = "shared";
  check("client mode beats global VerifyOnly", client, {}, Prep::ensure_active);
  client = {}; client.virtual_display_layout_override = "extended";
@@ -305,26 +255,6 @@ int main() {
  check("virtual failure retains physical VerifyOnly", {}, app, Prep::verify_only, {}, false);
  client = {}; client.virtual_display_mode_override = "disabled";
  check("client disabled beats lower app virtual target", client, app, Prep::verify_only, {}, false);
- auto web_physical = assemble_webrtc(client, app);
- const bool requests_virtual = web_requests_virtual(web_physical);
- finish_web_display_route(web_physical, requests_virtual);
- ++count;
- if (requests_virtual || !web_physical->virtual_display_request_resolved) {
-   std::cerr << "FAIL WebRTC paired-client disabled mode must suppress the app virtual screen through execution\n"; ++failed;
- }
- auto framegen_virtual = assemble_webrtc(client, app);
- finish_web_display_route(framegen_virtual, true);
- ++count;
- if (framegen_virtual->virtual_display_request_resolved) {
-   std::cerr << "FAIL WebRTC framegen virtual recovery must not mark the physical route authoritative\n"; ++failed;
- }
- client = {}; client.virtual_display_layout_override = "extended_primary";
- app = {}; app.output_name_override = "physical";
- const auto web_client_layout = assemble_webrtc(client, app);
- ++count;
- if (!web_requests_virtual(web_client_layout) || web_client_layout->output_name_override) {
-   std::cerr << "FAIL WebRTC paired-client virtual layout must take precedence over the app physical selection\n"; ++failed;
- }
  client = {}; client.output_name_override = "physical";
  app = {}; app.virtual_display_layout_override = Layout::extended_primary;
  check("client physical beats lower app virtual layout", client, app, Prep::verify_only, {}, false);
@@ -359,11 +289,7 @@ int main() {
  client = {}; client.output_name_override = "physical";
  client.virtual_display_mode_override = "disabled";
  check("explicit Virtual Display applet prepares its virtual target", client, app, Prep::ensure_active);
- ++count;
- if (!web_requests_virtual(assemble_webrtc(client, app))) {
-   std::cerr << "FAIL WebRTC built-in applet must request a virtual display\n"; ++failed;
- }
- for (const auto &s : {assemble(client, app, {}), assemble_resume(client, app, {}), assemble_webrtc(client, app)}) {
+ for (const auto &s : {assemble(client, app, {}), assemble_resume(client, app, {})}) {
    ++count;
 #ifdef _WIN32
    const bool target = s->output_name_override == "sunshine:virtual_display";

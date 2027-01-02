@@ -19,7 +19,7 @@ Dialog {
     // over another dialog or over Settings — the profile name, the custom resolution and frame
     // rate, the rebinding dialogs — so nothing is ever darkened twice. Every message and
     // confirmation built on this opens on a page.
-    Overlay.modal: Rectangle { color: Theme.scrim }
+    Overlay.modal: Rectangle { color: PdC.scrim }
     Overlay.modeless: Item {}
 
     // When true the affirmative button (Ok / Yes) is rendered in danger red

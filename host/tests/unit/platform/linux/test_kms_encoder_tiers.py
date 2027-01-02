@@ -31,7 +31,6 @@ methods = []
 for name, file, owner in [
     ("nvenc", "cuda.cpp", "class gl_cuda_nvenc_t"),
     ("ffmpeg_cuda", "cuda.cpp", "class gl_cuda_vram_t"),
-    ("vaapi", "vaapi.cpp", "class va_vram_t"),
 ]:
     convert = method(read(file).split(owner, 1)[1], "int convert(")
     if name == "nvenc":
@@ -55,6 +54,7 @@ program = r"""
 #include <iostream>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 using Surface = egl::surface_descriptor_t;
@@ -77,8 +77,11 @@ struct Handle { int *get() const { return nullptr; } };
 namespace gbm { using device = int; }
 int finishes = 0, upload_error = 0;
 #define GL_NO_ERROR 0
+#define GL_RENDERER 1
+const char *renderer = "NVIDIA GeForce";
 namespace gl {
   struct {
+    const unsigned char *GetString(int) { return reinterpret_cast<const unsigned char *>(renderer); }
     void BindTexture(int,int) {}
     void (*Flush)() = nullptr;
     void (*Finish)() = [] { ++finishes; };
@@ -171,7 +174,6 @@ int main() {
   };
   exercise("Native NVENC", [&] { return gl.nvenc(); });
   exercise("FFmpeg NVENC", [&] { return gl.ffmpeg_cuda(); });
-  exercise("VAAPI", [&] { return gl.vaapi(); });
   exercise("Software KMS capture", [&] { return gl.ram(); });
   exercise("Vulkan Video", [&] { return vk.prepare_source(s, 0) ? vk.cmd.sources[0] : -1; });
   exercise("PyroWave", [&] {
@@ -181,6 +183,11 @@ int main() {
     assert(uploaded == (image && *image == 3));
     return image ? *image : -1;
   });
+  // OpenGL on the processor can't read a frame that was handed out for reading only: copied at once.
+  renderer = "llvmpipe (LLVM 21.1.0, 256 bits)";
+  tier = 1; s.modifier = 0; ++gl.descriptor.sequence; calls.clear();
+  assert(gl.ram() == 3 && calls == "C");
+  renderer = "NVIDIA GeForce";
   gl.descriptor.borrowed_dmabuf = true;
   s.modifier = 0; tier = 1; ++gl.descriptor.sequence;
   const int finished_before = finishes;

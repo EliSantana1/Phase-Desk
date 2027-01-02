@@ -2218,10 +2218,10 @@ do_remove_legacy_controller_driver() {
 do_print_next_steps() {
   cat <<'NEXT_STEPS'
 ==> Phase Desk Host next steps
-    1. On first installation, reboot so the login screen and desktop load the new display/session integration.
+    1. Reboot, so the login screen and desktop load the new display/session integration.
     2. Log in as the configured desktop user. Select Plasma (Wayland) for KWin or
        'Hyprland (uwsm-managed)' in SDDM when machine.conf selects desktop_backend=hyprland-kms.
-    3. Open https://localhost:47990 on this machine, create the web interface login, then pair Phase Desk.
+    3. Open "Phase Desk Host" from the application menu, create its login, then pair Phase Desk.
        On supported NVIDIA hosts, a KWin Wayland greeter also allows pre-login pairing from another device.
     4. If a firewall is enabled, allow the Phase Desk Host ports:
          firewalld:  sudo firewall-cmd --permanent --add-service=vibepollo && sudo firewall-cmd --reload
@@ -2381,7 +2381,6 @@ post_upgrade() {
   do_restore_kwin_capability
   do_install_vibeshine_drm
   do_install_prelogin || true
-  do_print_next_steps
 }
 
 pre_remove() {

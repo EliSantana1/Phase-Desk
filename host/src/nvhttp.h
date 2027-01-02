@@ -327,6 +327,13 @@ namespace nvhttp {
 #endif
 
   /**
+   * @brief Phase Desk: a stop someone asked for (Stop Host in the app, Quit on the web page).
+   * Everything ends as with End Session, the PC gets its screens back, then the host exits and
+   * stays off. Returns at once.
+   */
+  void stop_on_request();
+
+  /**
    * @brief Persist a per-client HDR color profile selection (Windows only).
    * @return True if the client was found and updated.
    */

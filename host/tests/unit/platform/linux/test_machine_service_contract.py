@@ -297,10 +297,15 @@ require(host_unit, "ProtectHome=yes", "machine host unit")
 require(host_unit, "PrivateTmp=yes", "machine host unit")
 require(host_unit, "RestrictSUIDSGID=yes", "machine host unit")
 for forbidden in (
-    "User=root", "CAP_DAC_OVERRIDE", "machine-prepare", "ExecStopPost=", "WantedBy=", "KillMode=control-group",
+    "User=root", "CAP_DAC_OVERRIDE", "machine-prepare", "WantedBy=", "KillMode=control-group",
     "BindsTo=vibepollo-session-controller.service",
 ):
     forbid(host_unit_directives, forbidden, "machine host unit")
+# The only root steps around the host: the desktop's sound output, and a stop on request.
+for phase, verb in (("ExecStartPre", "return-sound"), ("ExecStopPost", "after-stop")):
+    steps = [line for line in host_unit_directives.splitlines() if line.startswith(phase + "=")]
+    if steps != [f"{phase}=-+/usr/libexec/vibeshine/vibepollo-machine-host {verb}"]:
+        raise AssertionError(f"machine host unit: unexpected {phase}: {steps}")
 require(host, "trap request_host_shutdown TERM INT HUP", "single service signal delivery")
 forbid(host, "trap 'forward_host_signal", "duplicate service signal delivery")
 

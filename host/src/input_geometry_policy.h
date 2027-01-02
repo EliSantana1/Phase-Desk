@@ -101,10 +101,11 @@ namespace input::geometry {
   template<class Event, class Port>
   void publish_port_if_geometry_changed(const Event &event, Port port) {
     const auto latest = event->view(std::chrono::milliseconds::zero());
-    // Without platform geometry snapshots (Linux), generation and sequence stay zero, so a
-    // capture that moved to another output (a Remote Monitor ending under a desktop session)
-    // would keep the old output's map. There the map itself is compared.
-    const bool unsequenced = latest && latest->capture_generation == 0 && port.capture_generation == 0 &&
+    // Without platform geometry snapshots (Linux), the sequence stays zero, so a desktop that
+    // changed under a running capture (a Remote Monitor added or removed next to a desktop
+    // session) would keep the old map. There the map itself is compared. The generation does
+    // not tell: every capture has one, and it stays the same while that capture runs.
+    const bool unsequenced = latest && latest->capture_generation == port.capture_generation &&
                              latest->geometry_sequence == 0 && port.geometry_sequence == 0;
     const bool map_changed = unsequenced && (
       latest->offset_x != port.offset_x || latest->offset_y != port.offset_y ||
@@ -135,9 +136,9 @@ namespace input::geometry {
              snapshot.geometry_sequence < _current.geometry_sequence)) {
           return snapshot_result_e::stale;
         }
-        // Unsequenced observations (Linux, no platform snapshots) are compared by their map:
-        // a capture that moved to another output must install that output's position.
-        const bool unsequenced = snapshot.capture_generation == 0 && snapshot.geometry_sequence == 0;
+        // Unsequenced observations (Linux, no platform snapshots) are compared by their map: a
+        // desktop that changed under the same capture must install the new size and position.
+        const bool unsequenced = snapshot.geometry_sequence == 0 && _current.geometry_sequence == 0;
         const bool same_map = snapshot.valid == _current.valid &&
                               snapshot.offset_x == _current.offset_x && snapshot.offset_y == _current.offset_y &&
                               snapshot.desktop_width == _current.desktop_width && snapshot.desktop_height == _current.desktop_height;

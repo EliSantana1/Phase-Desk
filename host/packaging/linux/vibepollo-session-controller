@@ -42,6 +42,7 @@ candidate_backend=kwin
 candidate_compositor=''
 last_status=''
 shutting_down=0
+stop_request=$runtime_root/stopped-on-request
 health_cycle=0
 readiness_retry_pending=0
 session_observation_retry_pending=0
@@ -1176,6 +1177,16 @@ candidate_still_active() {
      "$candidate_compositor" == "$expected_compositor" ]]
 }
 
+# Phase Desk: someone stopped the host on purpose in this login (Stop Host in the app, Quit on
+# its page); `vibepollo-machine-host after-stop` left the login's id. Every other end of the
+# host is followed by a new start.
+host_stopped_on_request() {
+  local session=''
+  [[ -f "$stop_request" && ! -L "$stop_request" ]] || return 1
+  IFS= read -r session <"$stop_request" || :
+  [[ "$session" == "$candidate_session" ]]
+}
+
 start_host() {
   open_broker_admission || return 1
   system_systemctl_bounded "$command_timeout" reset-failed "$host_service" >/dev/null 2>&1 || :
@@ -1241,6 +1252,16 @@ reconcile_once() {
       return 0
     fi
     quiesced=1
+  fi
+
+  # Phase Desk: a host stopped on purpose stays off for this login. Opening Phase Desk Host
+  # restarts this controller, which forgets it; so does the next login or boot.
+  if ((binding_matches == 0)); then
+    if host_stopped_on_request; then
+      announce stopped-on-request 'the host was stopped on request; it starts again at the next login or when Phase Desk Host is opened'
+      return 0
+    fi
+    /usr/bin/rm -f -- "$stop_request"
   fi
 
   if ((binding_matches)) && host_is_active; then
@@ -1434,6 +1455,7 @@ run_controller() {
   /usr/bin/install -d -o root -g root -m 0755 "$runtime_root"
   ensure_display_mutation_lock || { error 'display mutation fence is unsafe'; return 1; }
   cleanup_legacy_state || { error 'legacy runtime state is unsafe'; return 1; }
+  /usr/bin/rm -f -- "$stop_request"
   trap shutdown_controller EXIT INT TERM HUP
   announce startup 'controller started; reconciling machine session state'
   while ((shutting_down == 0)); do

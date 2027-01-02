@@ -22,9 +22,9 @@ namespace {
   constexpr std::string_view client_a = "11111111-1111-4111-8111-111111111111";
   constexpr std::string_view client_b = "22222222-2222-4222-8222-222222222222";
   constexpr std::string_view denied_status =
-    "Permission denied: this device lacks the \"View stream\" permission. Enable it on the host in the Phase Desk Host Web UI under Client Management.";
+    "Permission denied: this device lacks the \"View stream\" permission. Allow it on that computer: Phase Desk Host's page, Devices, Edit device.";
   constexpr std::string_view denied_log =
-    "Permission SetBitrate denied for client [client-a]: it lacks the \"View stream\" permission (current permission mask 0x1000000). Grant it in the Web UI under Client Management.";
+    "Permission SetBitrate denied for client [client-a]: it lacks the \"View stream\" permission (current permission mask 0x1000000). Allow it in the Web UI under Devices.";
   constexpr std::string_view unknown_status =
     "Permission denied: this device's certificate is not recognized by the host. Unpair and pair this device again.";
   constexpr std::string_view unknown_log =

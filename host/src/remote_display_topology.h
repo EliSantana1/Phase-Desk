@@ -83,6 +83,9 @@ namespace remote_display_topology {
     // platforms whose desktop coordinates aren't capture pixels (a Retina
     // display at 3840x2160 occupies 1920x1080 points). Mode reporting stays native.
     std::function<std::optional<std::pair<int, int>>(const std::string &client_uuid, const mode_t &mode)> layout_size;
+    // Optional: the PC's own screens, which a session on a display of its own had switched off.
+    // They come back when the last such session ends while another device's Remote Monitor stays.
+    std::function<std::vector<node_t>()> saved_physical_screens;
   };
 
   struct activation_result_t {
@@ -148,6 +151,8 @@ namespace remote_display_topology {
     // Drained normal roles awaiting a failed restore are recovery state, not
     // live owners. Paused games, captures and retained monitors still own it.
     bool has_live_managed_client_identity() const;
+    // A session on a display of its own, of any client but this one.
+    bool other_normal_game_identity(const std::string &client_uuid) const;
     bool normal_game_release_pending() const;
     std::vector<std::string> managed_client_identity_ids() const;
     std::vector<std::string> protected_remote_monitor_client_ids() const;
@@ -174,6 +179,9 @@ namespace remote_display_topology {
     activation_result_t resume_remote_monitor(const std::string &client_uuid);
     normal_game_reservation_t reserve_normal_game_identity(const std::string &client_uuid, const std::string &label, mode_t mode);
     bool reapply_composed_topology();
+    // A session gets a display of its own while another device's Remote Monitor is open: the PC's
+    // own screens go off for it, as they do without that monitor.
+    void leave_out_physical_screens();
     // True only when the caller may retire the platform output. Capture or
     // Remote Monitor ownership, and stale tokens, must preserve it.
     bool rollback_normal_game_identity(const std::string &client_uuid, std::uint64_t token);
@@ -245,6 +253,7 @@ namespace remote_display_topology {
     void resolve_effective_mode_locked(const std::string &client_uuid, client_state_t &state);
     bool refresh_unverified_shared_geometry_locked(const std::string &except = {});
     std::vector<node_t> compose_locked(std::vector<std::string> &warnings) const;
+    bool apply_composed_locked();
     static mode_t effective_mode(const node_t &node);
     static void place_relative(node_t &node, const node_t &anchor, const nlohmann::json &placement);
     static int layout_width(const node_t &node);

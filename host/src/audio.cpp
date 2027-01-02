@@ -42,7 +42,9 @@ namespace audio {
     context_manager_t &context_manager() {
       static context_manager_t manager {{
         [] { return platf::audio_control(); },
-        [] { return proc::proc.current_app_id() > 0; },
+        // Phase Desk: the "Desktop" entry runs no program, so nothing keeps playing for a later
+        // Resume. Its sound goes back to the PC on Disconnect, together with the PC's screens.
+        [] { return proc::proc.current_app_id() > 0 && proc::proc.has_trackable_running_app(); },
         [] { return config::audio.sink; },
         [](std::string_view message) {
           if (message == "There will be no audio") BOOST_LOG(warning) << message;
@@ -468,7 +470,7 @@ namespace audio {
   }
 
   std::shared_ptr<void> capture_before_display_change(bool input_only, std::optional<bool> stream_audio) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
     return context_manager().before_display_change(stream_audio ? *stream_audio : config::audio.stream, input_only);
 #else
     (void) input_only;

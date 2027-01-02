@@ -218,6 +218,9 @@ if(WAYLAND_FOUND)
     # (KDE's window list; wlroots desktops' foreign-toplevel list).
     GEN_WAYLAND("${CMAKE_SOURCE_DIR}/third-party/plasma-wayland-protocols/src/protocols" "" plasma-window-management)
     GEN_WAYLAND("${CMAKE_SOURCE_DIR}/third-party/wlr-protocols" "unstable" wlr-foreign-toplevel-management-unstable-v1)
+    # Phase Desk Host: the desktop's clipboard for "Shared clipboard" (vibepollo-clipboard).
+    GEN_WAYLAND("${CMAKE_SOURCE_DIR}/third-party/wayland-protocols" "staging/ext-data-control" ext-data-control-v1)
+    GEN_WAYLAND("${CMAKE_SOURCE_DIR}/third-party/wlr-protocols" "unstable" wlr-data-control-unstable-v1)
 
     include_directories(
             SYSTEM
@@ -380,6 +383,7 @@ list(APPEND PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/linux/graphics.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/misc.h"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/misc.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/session_clipboard.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/mangohud_policy.h"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/secure_open.h"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/secure_open.cpp"

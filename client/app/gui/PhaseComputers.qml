@@ -265,6 +265,8 @@ Rectangle {
         if (a.charAt(0) === "[") { var e = a.indexOf("]"); return e > 0 ? a.substring(1, e) : a }
         return (a.split(":").length === 2) ? a.split(":")[0] : a
     }
+    // As it stands on screen (Settings, Privacy, Hide IP addresses).
+    function shownAddr(a) { return StreamingPreferences.hideHostIps ? StreamingPreferences.maskedAddress(a) : a }
     // A session window of this computer is open (or opening) here: see SessionWindows.
     function openHere(h) { return SessionWindows.revision >= 0 && !!h.uuid && SessionWindows.isOpen(h.uuid) }
     // Why the last connect to this computer didn't get going (SessionWindows.problem): the card
@@ -277,6 +279,8 @@ Rectangle {
         case "timeout": return qsTr("Connecting to %1 stopped responding while %2").arg(h.name).arg(SessionWindows.problemStage(h.uuid))
         case "crashed": return qsTr("The session window closed unexpectedly")
         case "error":   return SessionWindows.problemText(h.uuid)
+        case "lost":    return h.busy ? qsTr("%1 The session is still running there.").arg(SessionWindows.problemText(h.uuid))
+                                      : SessionWindows.problemText(h.uuid)
         }
         return ""
     }
@@ -285,6 +289,7 @@ Rectangle {
         if (!SessionWindows.retry(h.uuid, replace, !!h.busy && !replace) && home)
             home.showError(qsTr("Couldn't open a session window for %1.").arg(h.name))
     }
+    function retryText(h) { return problemOf(h) === "lost" && h.busy ? qsTr("Resume") : qsTr("Try Again") }
     function problemSecond(h) {
         if (problemOf(h) === "confirm") { SessionWindows.dismiss(h.uuid); return }
         if (h.busy) endSession(h)
@@ -297,7 +302,7 @@ Rectangle {
     }
     function statusText(h) {
         if (openHere(h)) return SessionWindows.isEnding(h.uuid) ? qsTr("Ending…") : qsTr("Open in a window")
-        if (problemOf(h) !== "") return qsTr("Couldn't connect")
+        if (problemOf(h) !== "") return problemOf(h) === "lost" ? qsTr("Connection lost") : qsTr("Couldn't connect")
         if (h.statusUnknown) return qsTr("Checking…")
         if (!h.paired && h.online) return qsTr("Not paired")
         if (h.online && h.busy) return qsTr("Session running")
@@ -311,10 +316,15 @@ Rectangle {
         if (h.statusUnknown) return ""
         if (h.online && h.paired && h.busy)
             return qsTr("Resume goes back to the running session. End Session closes it on the host")
-        if (h.online && h.paired)
-            return root.vdFor(h) ? qsTr("Virtual Display matches this screen: %1 × %2")
-                                          .arg(root.nativeSize.width)
-                                          .arg(root.nativeSize.height) : root.vdMissingText(h)
+        if (h.online && h.paired) {
+            if (!root.vdFor(h)) return root.vdMissingText(h)
+            // Read so that the line follows a change in Settings.
+            var follow = StreamingPreferences.matchScreenResolution && StreamingPreferences.width
+            var fixed = home && home.computerModel ? home.computerModel.fixedDisplaySize(h.index) : Qt.size(0, 0)
+            if (fixed.width > 0) return qsTr("Virtual Display is set to %1 × %2").arg(fixed.width).arg(fixed.height)
+            return qsTr("Virtual Display matches this screen: %1 × %2")
+                    .arg(root.nativeSize.width).arg(root.nativeSize.height)
+        }
         if (!h.online)
             return h.wakeable ? qsTr("Can be woken. Wake is sent on the local network")
                               : qsTr("Can't be woken remotely. No Wake on LAN details saved")
@@ -531,13 +541,21 @@ Rectangle {
             }
         }
     }
+    // Under its button; above it where it would run past the window's lower edge; in a window
+    // too low for both, up to that edge. Bound to the menu's height, which is only known once
+    // its entries are in (measured before, the last ones ended up outside the window).
+    function placeMenu(menu, anchorItem, alignRight) {
+        const p = anchorItem.mapToItem(root, 0, anchorItem.height + 4), top = p.y - anchorItem.height - 8
+        menu.x = Math.max(8, Math.min(alignRight ? p.x + anchorItem.width - menu.width : p.x, root.width - menu.width - 8))
+        menu.y = Qt.binding(function () {
+            const last = root.height - 8 - menu.height
+            return p.y <= last ? p.y : top - menu.height >= 8 ? top - menu.height : Math.max(8, last)
+        })
+    }
     function openRmMenu(anchorItem, h) {
         rmMenu.h = h
         rmMenu.items = rmItems(h)
-        const p = anchorItem.mapToItem(root, 0, anchorItem.height + 4)
-        rmMenu.x = Math.max(8, Math.min(p.x, root.width - rmMenu.width - 8))
-        const hgt = rmMenu.implicitHeight > 0 ? rmMenu.implicitHeight : 160
-        rmMenu.y = p.y + hgt > root.height - 8 ? Math.max(8, p.y - anchorItem.height - 8 - hgt) : p.y
+        placeMenu(rmMenu, anchorItem, false)
         rmMenu.open()
     }
 
@@ -689,7 +707,7 @@ Rectangle {
         }
         Text {
             anchors.verticalCenter: parent.verticalCenter
-            text: root.addrOnly(h)
+            text: root.shownAddr(root.addrOnly(h))
             width: nc.maxWidth > 0 ? Math.max(0, Math.min(implicitWidth, nc.maxWidth - (chipBox.visible ? chipBox.width + 8 : 0))) : implicitWidth
             wrapMode: Text.WrapAtWordBoundaryOrAnywhere
             font.family: c.mono; font.pixelSize: 13; color: c.text3
@@ -781,7 +799,7 @@ Rectangle {
                             x: 38; anchors.verticalCenter: parent.verticalCenter
                             width: parent.width - 38 - 118
                             Text { width: parent.width; wrapMode: Text.Wrap; text: modelData.label; font.family: c.sans; font.pixelSize: 14; font.weight: Font.Medium; color: c.text }
-                            Text { width: parent.width; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; text: modelData.address === "" ? qsTr("Tries each network") : modelData.address; font.family: modelData.address === "" ? c.sans : c.mono; font.pixelSize: 12; color: c.text3 }
+                            Text { width: parent.width; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; text: modelData.address === "" ? qsTr("Tries each network") : root.shownAddr(modelData.address); font.family: modelData.address === "" ? c.sans : c.mono; font.pixelSize: 12; color: c.text3 }
                         }
                         MouseArea { id: chMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.ArrowCursor
                             onClicked: { root.home.computerModel.useNetwork(hostMenu.h.index, modelData.address, modelData.port); hostMenu.reload() } }
@@ -855,13 +873,9 @@ Rectangle {
         }
     }
     function openMenu(anchorItem, h) {
-        var p = anchorItem.mapToItem(root, 0, anchorItem.height + 4)
-        hostMenu.x = Math.max(8, Math.min(p.x + anchorItem.width - hostMenu.width, root.width - hostMenu.width - 8))
-        var below = p.y
-        var hgt = Math.min(menuCol.implicitHeight + 12, root.height * 0.6)
-        hostMenu.y = below + hgt > root.height - 8 ? Math.max(8, p.y - anchorItem.height - 8 - hgt) : below
         hostMenu.h = h
         hostMenu.reload()
+        placeMenu(hostMenu, anchorItem, true)
         hostMenu.open()
     }
 
@@ -899,10 +913,8 @@ Rectangle {
         }
     }
     function openFoundMenu(anchorItem, h) {
-        var p = anchorItem.mapToItem(root, 0, anchorItem.height + 4)
-        foundMenu.x = Math.max(8, Math.min(p.x + anchorItem.width - foundMenu.width, root.width - foundMenu.width - 8))
-        foundMenu.y = p.y
         foundMenu.h = h
+        placeMenu(foundMenu, anchorItem, true)
         foundMenu.open()
     }
 
@@ -1174,7 +1186,7 @@ Rectangle {
                                 readonly property bool hostApps: root.compatOn && problem === "" && ready
                                 readonly property real mainW: nMain > 0 ? (width - 40 - 8 * nMain - (hostApps ? root.wHostApps + 8 : 0)) / nMain : 0
                                 // After a connect that didn't get going: what can be done about it.
-                                PButton { visible: parent.problem !== ""; enabled: card.h.online && card.h.paired; width: parent.mainW; height: 40; kind: "primary"; text: parent.problem === "confirm" ? qsTr("Close It and Connect") : qsTr("Try Again"); onClicked: root.retryProblem(card.h, parent.problem === "confirm") }
+                                PButton { visible: parent.problem !== ""; enabled: card.h.online && card.h.paired; width: parent.mainW; height: 40; kind: "primary"; text: parent.problem === "confirm" ? qsTr("Close It and Connect") : root.retryText(card.h); onClicked: root.retryProblem(card.h, parent.problem === "confirm") }
                                 PButton { visible: parent.problem !== ""; width: parent.mainW; height: 40; text: root.problemSecondText(card.h); onClicked: root.problemSecond(card.h) }
                                 SplitButton { visible: parent.problem === "" && parent.ready; width: parent.mainW; height: 40; text: parent.here ? qsTr("Show Window") : card.h.busy ? qsTr("Resume") : qsTr("Open Desktop")
                                               showDrop: root.rmItems(card.h).length > 0; dropActive: rmMenu.opened && rmMenu.h.index === card.h.index
@@ -1266,7 +1278,7 @@ Rectangle {
                                     readonly property string problem: root.problemOf(row.h)
                                     readonly property bool ready: here || (row.h.online && row.h.paired)
                                     readonly property bool running: here || row.h.busy
-                                    PButton { visible: parent.problem !== ""; enabled: row.h.online && row.h.paired; width: root.wSplitBtn; kind: "primary"; text: parent.problem === "confirm" ? qsTr("Close It and Connect") : qsTr("Try Again"); onClicked: root.retryProblem(row.h, parent.problem === "confirm") }
+                                    PButton { visible: parent.problem !== ""; enabled: row.h.online && row.h.paired; width: root.wSplitBtn; kind: "primary"; text: parent.problem === "confirm" ? qsTr("Close It and Connect") : root.retryText(row.h); onClicked: root.retryProblem(row.h, parent.problem === "confirm") }
                                     PButton { visible: parent.problem !== ""; width: root.wSecondBtn; text: root.problemSecondText(row.h); onClicked: root.problemSecond(row.h) }
                                     SplitButton { visible: parent.problem === "" && parent.ready; width: root.wSplitBtn; text: parent.here ? qsTr("Show Window") : row.h.busy ? qsTr("Resume") : qsTr("Open Desktop")
                                                   showDrop: root.rmItems(row.h).length > 0; dropActive: rmMenu.opened && rmMenu.h.index === row.h.index

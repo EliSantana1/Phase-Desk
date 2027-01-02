@@ -100,6 +100,20 @@ TEST(InputTouchMapping, NormalizesUsingPlatformOffsetContract) {
   EXPECT_FLOAT_EQ(coords.second, 0.5f);
 }
 
+TEST(InputTouchMapping, BlackBarsAreNotPartOfTheMonitor) {
+  // A phone's 2400x1080 stream of a 1920x1080 monitor: 240 pixels of black at each side.
+  input::validation::touch_port_t touch_port {0, 0, 2400, 1080, 1.0f, 1.0f, 240.0f, 0.0f};
+  std::pair<float, float> coords {960.0f, 540.0f};
+
+  auto monitor_port = input::validation::normalize_touch_port(touch_port, coords);
+
+  ASSERT_TRUE(monitor_port.has_value());
+  EXPECT_EQ(monitor_port->width, 1920);
+  EXPECT_EQ(monitor_port->height, 1080);
+  EXPECT_FLOAT_EQ(coords.first, 0.5f);
+  EXPECT_FLOAT_EQ(coords.second, 0.5f);
+}
+
 TEST(InputValidation, SpeakerBindingIsExactBoundedAndLegacyArrivalUnchanged) {
   std::vector<std::uint8_t> binding {0,0,0,16,9,0,0,0x55,15,0,1,0,8,7,6,5,4,3,2,1};
   ASSERT_TRUE(input::validation::validate_packet(binding));
@@ -184,6 +198,9 @@ TEST(InputValidation, SpeakerBindingHonorsControllerPermissionInMixedMasks) {
   EXPECT_TRUE(input::validation::packet_permitted(KEY_DOWN_EVENT_MAGIC, mixed_without_controller));
 
   // Non-input / empty permissions reject speaker registration.
-  EXPECT_FALSE(input::validation::packet_permitted(validated.magic, PERM::_default));
+  EXPECT_FALSE(input::validation::packet_permitted(validated.magic, PERM::view | PERM::list | PERM::launch));
   EXPECT_FALSE(input::validation::packet_permitted(validated.magic, PERM::_no));
+
+  // A newly paired device may use a controller without anything being switched on for it first.
+  EXPECT_TRUE(input::validation::packet_permitted(SS_CONTROLLER_ARRIVAL_MAGIC, PERM::_default));
 }

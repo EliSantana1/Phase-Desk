@@ -127,7 +127,7 @@
     "env_client_hdr": "HDR is enabled by the client (true/false)",
     "env_client_height": "The Height requested by the client (int)",
     "env_client_host_audio": "The client has requested host audio (true/false)",
-    "env_client_name": "The resolved name of the streaming client (str)",
+    "env_client_name": "The client name",
     "env_client_width": "The Width requested by the client (int)",
     "env_displayplacer_example": "Example - displayplacer for Resolution Automation:",
     "env_qres_example": "Example - QRes for Resolution Automation:",
@@ -165,7 +165,6 @@
     "cmd_state_desc": "Commands to run when the application state changes.",
     "env_app_status": "The current application status",
     "env_app_uuid": "The application UUID",
-    "env_client_name": "The client name",
     "env_client_uuid": "The client UUID",
     "env_rtss_cli_example": "Example - RTSS command line:",
     "env_sunshine_compatibility": "Environment variables that other Moonlight-compatible hosts use are also provided.",
@@ -389,7 +388,7 @@
       "scaling_bcas": "BCAS (Anime)",
       "scaling_sharp_bilinear": "Sharp Bilinear",
       "scaling_integer": "Integer Scale",
-      "scaling_nearest": "Nearest Neighbour",
+      "scaling_nearest": "Nearest Neighbor",
       "anime_size_s": "Small",
       "anime_size_m": "Medium",
       "anime_size_l": "Large",
@@ -420,7 +419,6 @@
     "app_focus_timeout_secs_desc": "Wait for the game window and reapply focus within this time (0 disables automatic focus).",
     "app_focus_exit_on_first": "Stop after the first successful focus",
     "app_focus_exit_on_first_desc": "Stop once a game window reaches the foreground; otherwise continue until the focus count or timeout is reached.",
-
     "amf": {
       "quality": "AMF Usage",
       "rate_control": "AMF Rate Control"
@@ -881,6 +879,7 @@
     "session_history_enabled": "Persist Session History",
     "session_history_enabled_desc": "Store stream sessions, samples, and events in the local history database. Disable this to stop recording new history entirely.",
     "pd_compatibility_options": "Compatibility Options",
+    "pd_list_hosts": "Tell paired devices about the other hosts on this network",
     "pd_session_idle_timeout": "Session idle timeout (minutes)",
     "pd_session_idle_timeout_desc": "End a session after this many minutes without input from the client, so a client that was switched off or forgotten doesn't keep the virtual display or stop this computer from sleeping. 0 never ends it. Clients allowed to change host settings can set it too.",
     "session_history_ttl_days": "Session History Retention (days)",
@@ -928,7 +927,7 @@
     "nvenc_section_desc": "Hardware encoder settings for NVIDIA GPUs.",
     "nvenc_realtime_hags": "Use realtime priority in hardware accelerated gpu scheduling",
     "nvenc_realtime_hags_desc": "Currently NVIDIA drivers may freeze in encoder when HAGS is enabled, realtime priority is used and VRAM utilization is close to maximum. Disabling this option lowers the priority to high, sidestepping the freeze at the cost of reduced capture performance when the GPU is heavily loaded. Alternatively, you can swap your capture method to Windows.Graphics.Capture in advanced settings tab. This also mitigates this freezing issue without any performance hit.",
-    "nvenc_temporal_aq": "Temporal AQ",
+    "nvenc_temporal_aq": "NVIDIA temporal adaptive quantization",
     "nvenc_temporal_aq_desc": "Enable NVIDIA temporal adaptive quantization when supported by the encoder. Disabled by default.",
     "nvenc_spatial_aq": "Spatial AQ",
     "nvenc_spatial_aq_desc": "Assign higher QP values to flat regions of the video. Recommended to enable when streaming at lower bitrates.",
@@ -957,9 +956,9 @@
     "ping_timeout_desc": "How long to wait in milliseconds for data from the client before shutting down the stream",
     "video_max_batch_size_kb": "Max Video Batch Size",
     "video_max_batch_size_kb_desc": "Maximum size in KiB for each outgoing video send batch. The default is 64 KiB. Lower values can improve stream stability on cheaper switches, routers, and Wi-Fi gear, at the cost of less than 1 ms of extra host-side delay. PyroWave resolves its batch size automatically.",
-    "pacing_max_bitrate_kbps": "Maximum Video Pacing Bitrate (Kbps)",
+    "pacing_max_bitrate_kbps": "Pacing maximum bitrate (Kbps)",
     "pacing_max_bitrate_kbps_desc": "Ceiling for the shared video UDP payload pacer, including packet headers, FEC and video encryption overhead. Positive values reject stream starts or bitrate increases whose combined video demand cannot fit. Audio, control traffic and IP/link headers are excluded. Set 0 to preserve legacy or adaptive pacing without this admission check.",
-    "packetsize": "Maximum Video Packet Size",
+    "packetsize": "Network packet size",
     "packetsize_desc": "Optional limit in bytes on the video packet size requested by the client. Set 0 to disable, or 200 through 65535 to lower the requested size for low-MTU routes. Smaller packets increase header and FEC overhead.",
     "pacing_batch_demand_limit": "Demand-Based Video Batch Sizing",
     "pacing_batch_demand_limit_desc": "Experimental opt-in for ordinary video streams. Derives each send call's batch limit from negotiated bitrate, frame demand, and FEC-expanded packet count. This may increase host-side send work. It leaves pacing groups and deadlines unchanged and does not guarantee a wire-level burst limit. PyroWave keeps its existing adaptive pacing behavior.",
@@ -1195,10 +1194,7 @@
     "hide_tray_controls": "Hide tray controls",
     "ignore_encoder_probe_failure": "Ignore encoder probe failure",
     "keep_sink_default": "Keep audio sink as default",
-    "limit_framerate": "Limit frame rate",
-    "nvenc_temporal_aq": "NVIDIA temporal adaptive quantization",
-    "pacing_max_bitrate_kbps": "Pacing maximum bitrate (Kbps)",
-    "packetsize": "Network packet size"
+    "limit_framerate": "Limit frame rate"
   },
   "index": {
     "display_recovery": {
@@ -1353,9 +1349,9 @@
     "temp_cpu": "CPU Temp",
     "temp_gpu": "GPU Temp",
     "unavailable": "Some host metrics are unavailable on this system.",
-    "tip_cpu": "Total CPU utilisation across all logical cores, sampled every 2 seconds.",
-    "tip_gpu": "Aggregate 3D engine utilisation across all GPU adapters (Task Manager equivalent).",
-    "tip_encoder": "Hardware video-encode engine utilisation. High during active streaming.",
+    "tip_cpu": "Total CPU utilization across all logical cores, sampled every 2 seconds.",
+    "tip_gpu": "Aggregate 3D engine utilization across all GPU adapters (Task Manager equivalent).",
+    "tip_encoder": "Hardware video-encode engine utilization. High during active streaming.",
     "tip_ram": "System memory in use vs total physical RAM.",
     "tip_vram": "Dedicated GPU memory in use vs total VRAM on the selected host adapter. On multi-GPU Windows systems this may be a best-effort adapter choice rather than the exact capture/encode GPU.",
     "tip_temp_cpu": "Temperature of the hottest CPU core, when reported by the platform.",
@@ -2042,7 +2038,11 @@
       "auto": "Auto (RTSS, then NVIDIA driver)",
       "nvcp": "NVIDIA driver",
       "rtss": "RTSS (recommended)",
-      "none": "None"
+      "none": "None",
+      "autoLinux": "Automatic — Proton limiter + MangoHUD overlay",
+      "mangohudProton": "MangoHUD + Proton",
+      "proton": "Proton DXVK/VKD3D",
+      "mangohud": "MangoHUD"
     },
     "syncLimiter": {
       "keep": "Do not change",
@@ -2111,6 +2111,10 @@
       "pathNvDriver": "NVIDIA Reflex via the NVIDIA driver — install RTSS for the smoothest pacing",
       "pathRtss": "RTSS — frame cap at the stream's FPS",
       "pathNone": "No limiter available — install RTSS so games can be capped"
+    },
+    "mangohudMethod": {
+      "early": "Early — smoother pacing, more latency",
+      "late": "Late — lower latency, no frame-generation limiting"
     }
   },
   "changelog": {
@@ -2238,5 +2242,6 @@
       "files": "Files",
       "advanced": "Advanced"
     }
-  }
+  },
+  "rtx_hdr_live_update_failed": "The running stream did not take the new calibration."
 }

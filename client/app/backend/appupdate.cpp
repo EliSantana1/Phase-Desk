@@ -201,7 +201,9 @@ void AppUpdate::checked(QNetworkReply* reply)
     if (reply->error() != QNetworkReply::NoError || status != 200) {
         // Tried again at the next start or the next hourly tick.
         qInfo() << "Update check failed:" << status << reply->errorString();
-        finishUserCheck(tr("Could not reach GitHub. Check the internet connection and try again."));
+        finishUserCheck(status == 403 || status == 429
+                            ? tr("GitHub answers no more questions from this network right now. Try again in an hour.")
+                            : tr("Could not reach GitHub. Check the internet connection and try again."));
         emit changed();
         return;
     }
@@ -342,7 +344,7 @@ void AppUpdate::installWindows()
         info.nShow = SW_SHOWNORMAL;
         if (!ShellExecuteExW(&info)) {
             QFile::remove(path);
-            setStatus(tr("The update was cancelled."), false);
+            setStatus(tr("The update was canceled."), false);
             return;
         }
         // Setup waits for this app to close, updates it and opens it again.
@@ -390,6 +392,13 @@ void AppUpdate::flatpakProgress(const QVariantMap& info)
     if (status == 3) {
         qWarning() << "Update: Flatpak update failed:" << info.value(QStringLiteral("error")).toString()
                    << info.value(QStringLiteral("error_message")).toString();
+        // Flatpak lets an app update itself only while the new version asks for no further
+        // permission; the system's own updater may install it.
+        if (info.value(QStringLiteral("error")).toString().endsWith(QLatin1String("NotSupported"))) {
+            setStatus(tr("This version needs a new permission, so your system has to install it. "
+                         "Update Phase Desk in your software center, or run: flatpak update local.phasedesk.PhaseDesk"), false);
+            return;
+        }
         setStatus(tr("The update failed: %1").arg(info.value(QStringLiteral("error_message")).toString()), false);
         return;
     }

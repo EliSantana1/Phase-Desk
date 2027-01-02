@@ -65,6 +65,9 @@ namespace config {
  struct {std::chrono::seconds ping_timeout{30};} stream;
 }
 namespace asio {void post(int, const auto &callback) {callback();}}
+void post(const auto &callback) {callback();}
+void remote_session::note_monitor_streamed(std::string_view) {}
+bool remote_session::monitor_has_streamed(std::string_view) {return true;}
 struct TestLog {
  TestLog &operator<<(const auto &) {return *this;}
 } log_sink;

@@ -3387,6 +3387,18 @@ namespace video {
           break;
         }
       }
+      // None is listed at the moment: KDE switches the PC's own screen off for a second or two when
+      // a Remote Monitor is plugged in and its saved layout for that pair says so. The session waits
+      // for its own screen instead of moving to the other one's (the picture and the pointer went there).
+      const auto own = has_runtime_output_override && !output_name.empty() ? output_name : current_display_name;
+      if (!own.empty() && consecutive_failures < 7 && !platf::linux_private_display::is_private_output(own) &&
+          platf::linux_private_display::is_private_output(display_names[current_display_index])) {
+        if (log_failure) {
+          BOOST_LOG(info) << "The session's screen [" << own << "] is off for the moment; waiting for it."sv;
+        }
+        display_names = {own};
+        current_display_index = 0;
+      }
     }
 #endif
     return true;

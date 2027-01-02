@@ -49,22 +49,25 @@
 #include "src/virtual_display_scale.h"
 
 #include <algorithm>
-#include <limits>
 #include <array>
 #include <atomic>
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <display_device/json.h>
 #include <filesystem>
 #include <fstream>
 #include <gio/gio.h>
+#include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <set>
 #include <shared_mutex>
+#include <stop_token>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -218,7 +221,69 @@ namespace platf::linux_private_display {
       return result;
     }
 
-    command_result_t run_doctor(const std::vector<std::string> &arguments, const bool mutating = false) {
+    /** One helper call that ignores the fence, for confirm_settled_screens() only. */
+    command_result_t settle_step(const char *verb, const std::chrono::steady_clock::time_point deadline) {
+      const bool brokered = std::getenv("VIBEPOLLO_MACHINE_HOST") != nullptr;
+      const auto executable = doctor_path();
+      if (!executable) return {};
+      const std::vector<const gchar *> argv = brokered ?
+        std::vector<const gchar *> {"/usr/libexec/vibeshine/vibepollo-session-exec", verb, nullptr} :
+        std::vector<const gchar *> {executable->c_str(), "-j", nullptr};
+      auto *process = g_subprocess_newv(argv.data(),
+        static_cast<GSubprocessFlags>(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE), nullptr);
+      if (!process) return {};
+      auto result = helper_process::communicate_until(process, deadline, brokered);
+      g_object_unref(process);
+      return result;
+    }
+
+    /**
+     * Phase Desk: KDE sometimes never answers a screen change, although it makes it. The helper
+     * that asked is stopped then, and its outcome is unknown for a moment. This used to refuse
+     * every later display change until the host was restarted: one missed answer, and Virtual
+     * Display was gone for the day. KDE handles requests and questions in one thread, so once it
+     * answers again and two looks in a row show the same layout, nothing is under way any more.
+     * @param refused The session broker refused a change because of its own note about an earlier
+     * one; that note outlives a restart of this host.
+     * @return true when display changes may go on.
+     */
+    bool confirm_settled_screens(const bool refused = false) {
+      if (!refused && !helper_completion_unknown.load(std::memory_order_acquire)) return true;
+      static std::mutex one_at_a_time;
+      std::lock_guard lock {one_at_a_time};
+      if (!refused && !helper_completion_unknown.load(std::memory_order_acquire)) return true;
+      if (process_shutdown_preserve_requested()) return false;
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds {6};
+      std::optional<std::string> last;
+      while (std::chrono::steady_clock::now() < deadline) {
+        const auto look = settle_step("display-query", std::min(deadline, std::chrono::steady_clock::now() + std::chrono::seconds {3}));
+        if (!look.success || look.stdout_text.empty()) {
+          last.reset();
+        } else if (last && *last == look.stdout_text) {
+          if (std::getenv("VIBEPOLLO_MACHINE_HOST") &&
+              !settle_step("display-settled", std::chrono::steady_clock::now() + std::chrono::seconds {3}).success) {
+            BOOST_LOG(warning) << "Linux display helper: the session broker still waits for an earlier display change.";
+            return false;
+          }
+          if (helper_completion_unknown.load(std::memory_order_acquire) && !display_target::leases().confirm_completion()) return false;
+          helper_completion_unknown.store(false, std::memory_order_release);
+          BOOST_LOG(info) << "Linux display helper: the screens answer and hold still; display changes go on.";
+          return true;
+        } else {
+          last = look.stdout_text;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds {300});
+      }
+      return false;
+    }
+
+    /** Where a display change starts: an unanswered earlier one gets another look first. */
+    display_target::registry_t::mutation_t begin_display_change() {
+      (void) confirm_settled_screens();
+      return display_target::leases().begin_mutation();
+    }
+
+    command_result_t run_doctor_once(const std::vector<std::string> &arguments, const bool mutating) {
       command_result_t result;
       auto target_mutation = mutating ? display_target::leases().begin_mutation() : display_target::registry_t::mutation_t {};
       if (mutating && !target_mutation) { result.stderr_text = "Exact target borrowers still hold display leases."; return result; }
@@ -295,15 +360,37 @@ namespace platf::linux_private_display {
 
       auto deadline = std::chrono::steady_clock::now() + helper_reply_timeout;
       result = helper_process::communicate_until(process, deadline, std::getenv("VIBEPOLLO_MACHINE_HOST") != nullptr);
+      g_object_unref(process);
       if (mutating && result.completion_unknown) {
         target_mutation.completion_unknown();
         helper_completion_unknown.store(true, std::memory_order_release);
-        // Publish the fail-closed state before waiting for admitted work to
-        // drain. New local helpers reject at their final admission check.
-        std::unique_lock mutation_barrier {topology_mutation_gate};
-        BOOST_LOG(error) << "Linux display helper: completion could not be confirmed; refusing further display mutations until host restart.";
+        {
+          // Publish the fail-closed state before waiting for admitted work to
+          // drain. New local helpers reject at their final admission check.
+          std::unique_lock mutation_barrier {topology_mutation_gate};
+        }
+        BOOST_LOG(warning) << "Linux display helper: KDE did not answer a screen change in time; looking at what the screens do.";
+        // The caller reads every change back, so with the screens settled this one is treated as sent.
+        if (confirm_settled_screens()) {
+          result.success = true;
+          result.completion_unknown = false;
+          result.stdout_text.clear();
+          result.stderr_text.clear();
+        } else {
+          BOOST_LOG(error) << "Linux display helper: the screens do not answer; no display changes until they do.";
+        }
       }
-      g_object_unref(process);
+      return result;
+    }
+
+    command_result_t run_doctor(const std::vector<std::string> &arguments, const bool mutating = false) {
+      auto result = run_doctor_once(arguments, mutating);
+      // A host that was restarted between an unanswered change and its second look no longer knows
+      // about it, but the session broker's note is still there and refuses every change.
+      if (mutating && !result.success && !result.completion_unknown &&
+          result.stderr_text.contains("admission unavailable or fenced") && confirm_settled_screens(true)) {
+        result = run_doctor_once(arguments, mutating);
+      }
       return result;
     }
 
@@ -1620,7 +1707,7 @@ namespace platf::linux_private_display {
   }
 
   bool initialize() {
-    auto target_mutation = display_target::leases().begin_mutation();
+    auto target_mutation = begin_display_change();
     if (!target_mutation) return false;
     if (process_shutdown_preserve_requested()) {
       return false;
@@ -1759,8 +1846,12 @@ namespace platf::linux_private_display {
     const bool no_active_sessions,
     const bool allow_display_changes
   ) {
-    auto target_mutation = display_target::leases().begin_mutation();
-    if (!target_mutation) return {.requested = true, .error = "Exact target borrowers still hold display leases."};
+    auto target_mutation = begin_display_change();
+    if (!target_mutation) {
+      return {.requested = true, .error = display_target::leases().completion_uncertain() ?
+        "The PC's screens do not answer at the moment. Try again shortly." :
+        "Exact target borrowers still hold display leases."};
+    }
     prepare_result_t result;
     session.exclusive_private_capture.reset();
 
@@ -1916,7 +2007,7 @@ namespace platf::linux_private_display {
   }
 
   bool apply_session(rtsp_stream::launch_session_t &session) {
-    auto target_mutation = display_target::leases().begin_mutation();
+    auto target_mutation = begin_display_change();
     if (!target_mutation) return false;
     if (!session.virtual_display || session.virtual_display_device_id.empty()) {
       return true;
@@ -2355,13 +2446,13 @@ namespace platf::linux_private_display {
       }
     }
 
-#ifdef SUNSHINE_BUILD_DRM
-    const bool defer_exclusive_retirement = exclusive && !previous_physical.empty() &&
-      reservation.managed_connector && session.role == remote_session::role_e::game &&
-      (config::video.capture.empty() || config::video.capture == "kms");
-#else
+    // Phase Desk: the physical screens are switched off while the connection is
+    // set up, before the stream starts: the branch further down waits for a
+    // completed frame on the private output, retires the others, verifies and
+    // logs every failure. Waiting for the negotiated encoder instead took a
+    // single look at the frame state after the stream had started, and a
+    // "not yet" left the physical screens on for the whole session, unlogged.
     constexpr bool defer_exclusive_retirement = false;
-#endif
     if (exclusive) {
       // KWin must present on the private connector while the previous desktop
       // still works. Move it to the origin when the exclusive topology commits.
@@ -2632,7 +2723,7 @@ namespace platf::linux_private_display {
     const std::string &client_uuid,
     const remote_display_topology::mode_t &mode
   ) {
-    auto target_mutation = display_target::leases().begin_mutation();
+    auto target_mutation = begin_display_change();
     if (!target_mutation) return false;
     (void) mode;
     if (client_uuid.empty()) {
@@ -2711,7 +2802,7 @@ namespace platf::linux_private_display {
   bool remote_apply_composed_topology(
     const std::vector<remote_display_topology::node_t> &nodes
   ) {
-    auto target_mutation = display_target::leases().begin_mutation();
+    auto target_mutation = begin_display_change();
     if (!target_mutation) return false;
     if (process_shutdown_preserve_requested()) {
       return true;
@@ -2931,6 +3022,19 @@ namespace platf::linux_private_display {
           return false;
         }
       }
+      if (entry.node.physical && manager.snapshot) {
+        // A screen of the PC that comes back beside the Remote Monitors: as it was before the sessions.
+        const auto *output = find_output(*configuration, entry.name);
+        const auto *saved = find_output(*manager.snapshot, entry.name);
+        if (output && saved && !enabled(*output) && enabled(*saved)) {
+          for (auto &argument : output_activation_arguments(*saved, output, entry.name)) {
+            if (argument.starts_with(prefix + "mode.") || argument.starts_with(prefix + "scale.") ||
+                argument.starts_with(prefix + "rotation.")) {
+              activate_arguments.push_back(std::move(argument));
+            }
+          }
+        }
+      }
       activate_arguments.push_back(prefix + "position." + std::to_string(entry.node.x - min_x) + "," + std::to_string(entry.node.y - min_y));
       activate_arguments.push_back(prefix + "priority." + std::to_string(i == primary_index ? 1 : next_priority++));
     }
@@ -3124,6 +3228,69 @@ namespace platf::linux_private_display {
     return match;
   }
 
+  namespace {
+    /**
+     * Phase Desk: KDE keeps a layout for every set of connected screens and takes it up when the
+     * set changes. With one device's display gone, its layout for the rest is the one from the last
+     * time another device's Remote Monitor ended alone: with that monitor switched off. So the next
+     * device to leave took the other one's monitor with it. The screens that stay are put back as
+     * they were.
+     */
+    void keep_screens_after_unplug(const json &before, const std::string &gone) {
+      const auto stays = [&](const json &output) {
+        return output.value("name", std::string {}) != gone && connected(output);
+      };
+      // The main screen first: KScreen numbers the screens again with every one it is told.
+      std::vector<json> outputs(before["outputs"].begin(), before["outputs"].end());
+      std::ranges::stable_sort(outputs, {}, [](const json &output) {
+        const auto priority = output.value("priority", 0);
+        return priority > 0 ? priority : std::numeric_limits<int>::max();
+      });
+      if (std::ranges::none_of(outputs, [&](const json &output) {
+            return stays(output) && enabled(output) && is_managed_output(output.value("name", std::string {}));
+          })) {
+        return;
+      }
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds {2500};
+      int corrections = 0;
+      while (std::chrono::steady_clock::now() < deadline && !process_shutdown_preserve_requested()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds {120});
+        const auto current = query_configuration();
+        if (!current) continue;
+        // KDE changes the layout together with the list, so the list tells when to look.
+        if (const auto *left = find_output(*current, gone); left && connected(*left)) continue;
+        std::vector<std::string> on;
+        std::vector<std::string> off;
+        for (const auto &output : outputs) {
+          if (!stays(output)) continue;
+          const auto name = output.value("name", std::string {});
+          const auto *now = find_output(*current, name);
+          if (!now || !connected(*now)) continue;
+          if (!enabled(output)) {
+            if (enabled(*now)) off.push_back("output." + name + ".disable");
+            continue;
+          }
+          if (enabled(*now) && now->value("pos", json::object()) == output.value("pos", json::object()) &&
+              now->value("currentModeId", std::string {}) == output.value("currentModeId", std::string {}) &&
+              std::abs(now->value("scale", 1.0) - output.value("scale", 1.0)) < 0.01 &&
+              (output.value("priority", 0) != 1 || now->value("priority", 0) == 1)) {
+            continue;
+          }
+          const auto back = output_activation_arguments(output, now, name);
+          on.insert(on.end(), back.begin(), back.end());
+        }
+        if ((on.empty() && off.empty()) || corrections == 3) break;
+        if (corrections++ == 0) {
+          BOOST_LOG(info) << "Linux private display: KDE changed the other screens when " << gone << " went; putting them back.";
+        }
+        if ((on.empty() || execute_configuration(on, "screens after a display went")) && !off.empty()) {
+          (void) execute_configuration(off, "screens after a display went");
+        }
+      }
+      if (corrections > 0) (void) desktop_output_geometry();
+    }
+  }  // namespace
+
   bool remote_remove_owned_display(const std::string &client_uuid) {
     auto target_mutation = display_target::leases().begin_mutation();
     if (!target_mutation) return false;
@@ -3155,10 +3322,12 @@ namespace platf::linux_private_display {
       if (!has_capture_ready_survivor) {
         BOOST_LOG(warning) << "Linux private display: preserving released output " << output_name
                            << " because no distinct capture-ready scanout can guard its disconnect.";
-      } else if (reservation->second.managed_connector && reservation->second.still_present() &&
-                 !disconnect_managed_output(output_name)) {
-        BOOST_LOG(error) << "Linux private display: failed to disconnect released output " << output_name << '.';
-        return false;
+      } else if (reservation->second.managed_connector && reservation->second.still_present()) {
+        if (!disconnect_managed_output(output_name)) {
+          BOOST_LOG(error) << "Linux private display: failed to disconnect released output " << output_name << '.';
+          return false;
+        }
+        keep_screens_after_unplug(*configuration, output_name);
       }
     }
     const auto guard = manager.protected_retirement.load();
@@ -3169,6 +3338,38 @@ namespace platf::linux_private_display {
     manager.newly_connected_reservations.erase(reservation->first);
     manager.reservations.erase(reservation);
     return true;
+  }
+
+  std::vector<remote_display_topology::node_t> saved_physical_screens() {
+    std::vector<remote_display_topology::node_t> nodes;
+    auto &manager = state();
+    std::lock_guard lock {manager.mutex};
+    const auto current = query_configuration();
+    if (!manager.snapshot || !current) return nodes;
+    for (const auto &saved : (*manager.snapshot)["outputs"]) {
+      const auto name = saved.value("name", std::string {});
+      if (name.empty() || is_managed_output(name) || !enabled(saved)) continue;
+      if (const auto *present = find_output(*current, name); !present || !connected(*present)) continue;
+      const auto position = saved.value("pos", json::object());
+      const auto size = saved.value("size", json::object());
+      const auto [width, height] = logical_size(saved);
+      remote_display_topology::node_t node;
+      node.id = name;
+      node.device_id = name;
+      node.label = name;
+      node.preexisting = true;
+      node.physical = true;
+      node.active = true;
+      node.primary = saved.value("priority", 0) == 1;
+      node.x = position.value("x", 0);
+      node.y = position.value("y", 0);
+      node.configured_mode.width = size.value("width", 0);
+      node.configured_mode.height = size.value("height", 0);
+      node.layout_width = width;
+      node.layout_height = height;
+      nodes.push_back(std::move(node));
+    }
+    return nodes;
   }
 
   bool preserve_physical_for_encoded_owner(const std::string &name) {
@@ -3849,7 +4050,11 @@ namespace platf::linux_private_display {
       [generation, reason = std::move(reason)](std::stop_token stop) {
         auto &manager = state();
         stream::session::cleanup_reservation_t cleanup_reservation;
-        constexpr std::array retry_delays {std::chrono::milliseconds(250), std::chrono::milliseconds(1000)};
+        // The last two waits are for a desktop that answers nothing for a while: the PC's own screen
+        // must still come back. A new session takes over at any time and ends the waiting.
+        constexpr std::array retry_delays {std::chrono::milliseconds(250), std::chrono::milliseconds(1000),
+                                           std::chrono::milliseconds(5000), std::chrono::milliseconds(20000)};
+        (void) confirm_settled_screens();
         unsigned attempt = 0;
         std::optional<restore_transaction::result_e> last_transaction_failure;
         std::optional<failed_restore_incident_t> failed_incident;
@@ -3915,8 +4120,7 @@ namespace platf::linux_private_display {
             }
             return true;
           }, [] {
-            return !process_shutdown_preserve_requested() &&
-                   !helper_completion_unknown.load(std::memory_order_acquire);
+            return !process_shutdown_preserve_requested() && confirm_settled_screens();
           }, retry_delays, stop, restore_operation_timeout, [](const std::uint64_t) {
             // The lifecycle gate is still held and the display mutex released.
             // Only a verified restore can retire ended logical roles; live
@@ -4209,11 +4413,8 @@ namespace platf::linux_private_display {
       geometry.y = output["pos"].value("y", 0);
       geometry.width = output["size"].value("width", 0);
       geometry.height = output["size"].value("height", 0);
-      // KScreen rotation flags: 1 none, 2 left (90), 4 inverted (180), 8 right (270).
-      const int rotation = output.value("rotation", 1);
-      if (rotation == 2 || rotation == 8) {
-        std::swap(geometry.width, geometry.height);
-      }
+      // KScreen gives "size" as the picture stands on a turned screen (1024x1280 for a
+      // 1280x1024 screen in portrait): turned once more, the pointer went to other places.
       const double scale = std::max(0.1, output.value("scale", 1.0));
       geometry.logical_width = static_cast<int>(std::lround(geometry.width / scale));
       geometry.logical_height = static_cast<int>(std::lround(geometry.height / scale));
@@ -4222,11 +4423,75 @@ namespace platf::linux_private_display {
       }
       result.push_back(std::move(geometry));
     }
+    // KScreen keeps the configured places; KWin moves the whole desktop to 0,0 when the screen
+    // there is off (a closed laptop beside a monitor). Input counts from the desktop's corner.
+    if (!result.empty()) {
+      const int left = std::ranges::min_element(result, {}, &output_geometry_t::x)->x;
+      const int top = std::ranges::min_element(result, {}, &output_geometry_t::y)->y;
+      for (auto &geometry : result) {
+        geometry.x -= left;
+        geometry.y -= top;
+      }
+    }
     {
       std::lock_guard lock {output_geometry_cache_mutex};
       output_geometry_cache = result;
     }
     return result;
+  }
+
+  namespace {
+    void run_layout_watch(std::stop_token stop) {
+      using clock = std::chrono::steady_clock;
+      using kind_e = display_power::observation_t::kind_e;
+      std::mutex wait_mutex;
+      std::condition_variable_any wake;
+      auto retry_delay = std::chrono::seconds {1};
+      while (!stop.stop_requested()) {
+        const auto started = clock::now();
+        bool ready = false;
+        std::optional<clock::time_point> changed;
+        display_power::observe_events(
+          [&](const display_power::observation_t &event) {
+            if (event.kind == kind_e::baseline_ready) ready = true;
+            // Once at the start as well: a change before the watch was up is not reported.
+            if (ready && event.kind != kind_e::power) changed = clock::now();
+            return true;
+          },
+          [&] {
+            if (stop.stop_requested()) return false;
+            // One change comes in several steps: read the screens when they are over.
+            if (changed && clock::now() - *changed >= std::chrono::milliseconds {250}) {
+              changed.reset();
+              (void) desktop_output_geometry();
+            }
+            return true;
+          }
+        );
+        if (clock::now() - started > std::chrono::seconds {60}) retry_delay = std::chrono::seconds {1};
+        std::unique_lock lock {wait_mutex};
+        wake.wait_for(lock, stop, retry_delay, [] { return false; });
+        retry_delay = std::min(retry_delay * 2, std::chrono::seconds {30});
+      }
+    }
+
+    struct layout_watch_t {
+      std::jthread worker {run_layout_watch};
+    };
+
+    std::mutex layout_watch_mutex;
+    std::weak_ptr<layout_watch_t> shared_layout_watch;
+  }  // namespace
+
+  std::shared_ptr<void> watch_layout() {
+    if (!std::getenv("VIBEPOLLO_MACHINE_HOST") || linux_display::hyprland_kms_session()) return nullptr;
+    std::lock_guard lock {layout_watch_mutex};
+    auto watch = shared_layout_watch.lock();
+    if (!watch) {
+      watch = std::make_shared<layout_watch_t>();
+      shared_layout_watch = watch;
+    }
+    return watch;
   }
 
   std::string enumerate_devices_json(const display_device::DeviceEnumerationDetail detail) {

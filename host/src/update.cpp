@@ -84,18 +84,19 @@ namespace update {
     char errbuf[CURL_ERROR_SIZE] = {0};
     curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errbuf);
     CURLcode res = curl_easy_perform(curl);
+    // Phase Desk: no answer from GitHub is no fault of this host: a warning, and the next check tries again.
     if (res != CURLE_OK) {
-      BOOST_LOG(error) << "GitHub API request failed: "sv << curl_easy_strerror(res);
+      BOOST_LOG(warning) << "Update check: GitHub could not be reached: "sv << curl_easy_strerror(res);
       if (errbuf[0] != '\0') {
-        BOOST_LOG(error) << "GitHub API error detail: "sv << errbuf;
+        BOOST_LOG(warning) << "Update check: "sv << errbuf;
       }
       long verify_result = 0;
       if (curl_easy_getinfo(curl, CURLINFO_SSL_VERIFYRESULT, &verify_result) == CURLE_OK && verify_result != 0) {
-        BOOST_LOG(error) << "TLS verification result code: "sv << verify_result;
+        BOOST_LOG(warning) << "TLS verification result code: "sv << verify_result;
       }
       long os_err = 0;
       if (curl_easy_getinfo(curl, CURLINFO_OS_ERRNO, &os_err) == CURLE_OK && os_err != 0) {
-        BOOST_LOG(error) << "OS-level error code: "sv << os_err;
+        BOOST_LOG(warning) << "OS-level error code: "sv << os_err;
       }
       curl_slist_free_all(headers);
       curl_easy_cleanup(curl);
@@ -106,7 +107,7 @@ namespace update {
     curl_slist_free_all(headers);
     curl_easy_cleanup(curl);
     if (code < 200 || code >= 300) {
-      BOOST_LOG(error) << "GitHub API returned HTTP "sv << code;
+      BOOST_LOG(warning) << "Update check: GitHub answered with HTTP "sv << code << (code == 403 || code == 429 ? " (too many requests from this network for now); the next check tries again."sv : "."sv);
       return false;
     }
     return true;
@@ -272,7 +273,9 @@ namespace update {
     // Kick a metadata refresh after a small delay but do not auto-execute updates while streaming.
     std::thread([]() {
       std::this_thread::sleep_for(3s);
-      trigger_check(true);
+      // Phase Desk: within the interval. Asking at every session start used up GitHub's hourly
+      // allowance, which all PCs of a home share, so that none of them saw a new version.
+      trigger_check(false);
     }).detach();
   }
 

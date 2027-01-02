@@ -125,6 +125,16 @@ SDL_Window* StreamUtils::createTestWindow()
 
 void StreamUtils::scaleSourceToDestinationSurface(SDL_Rect* src, SDL_Rect* dst)
 {
+    // Phase Desk: a full-screen window can be a pixel larger than the screen: at 175 %, a screen 2880
+    // pixels wide is 1645.7 points wide, the window 1646, which is 2881 pixels. The picture is drawn
+    // pixel for pixel then, from the upper left, where the screen begins; stretched by that one pixel
+    // all of it would be blurred.
+    if (dst->w >= src->w && dst->w - src->w <= 2 && dst->h >= src->h && dst->h - src->h <= 2) {
+        dst->w = src->w;
+        dst->h = src->h;
+        return;
+    }
+
     int dstH = SDL_ceilf((float)dst->w * src->h / src->w);
     int dstW = SDL_ceilf((float)dst->h * src->w / src->h);
 

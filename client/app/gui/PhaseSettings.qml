@@ -32,6 +32,11 @@ Rectangle {
     property bool compatView: false
 
     Keys.onEscapePressed: goHome()
+    // The shortcut as Settings, Shortcuts has it now; nothing where it is switched off.
+    function withKeys(text, action) {
+        const keys = root.kbRev >= 0 ? ShortcutManager.bindingText(action) : ""
+        return keys !== "" ? text + " " + qsTr("%1 switches it during a session").arg(keys) : text
+    }
     function goHome() { if (appShell) appShell.closeSettings() }
 
     readonly property var c: PdC
@@ -335,7 +340,7 @@ Rectangle {
             }
             SSection {
                 title: qsTr("Virtual Display")
-                SRow { first: true; label: qsTr("Virtual display"); desc: qsTr("Adds a Virtual Display button to each computer whose host can create one. It creates a display on the host that matches this screen's resolution")
+                SRow { first: true; label: qsTr("Virtual display"); desc: qsTr("Adds a Virtual Display button to each computer whose host can create one. It creates a display on the host with the resolution set above")
                     PSwitch { checked: pd.virtualDisplay; onToggled: function (v) { pd.virtualDisplay = v } } }
                 SRow {
                     id: hostScaleRow
@@ -486,9 +491,9 @@ Rectangle {
             width: parent ? parent.width : 0; spacing: 22
             SSection {
                 title: qsTr("Mouse and Keyboard")
-                SRow { first: true; label: qsTr("Remote desktop mouse mode"); desc: qsTr("The pointer moves freely in and out of the session window. Touchpads work best with it on. Ctrl+Alt+Shift+M switches it during a session")
+                SRow { first: true; label: qsTr("Remote desktop mouse mode"); desc: root.withKeys(qsTr("The pointer moves freely in and out of the session window. Touchpads work best with it on."), ShortcutManager.KB_MOUSEMODE)
                     PSwitch { checked: StreamingPreferences.absoluteMouseMode; onToggled: function (v) { StreamingPreferences.absoluteMouseMode = v; root.save() } } }
-                SRow { visible: StreamingPreferences.absoluteMouseMode; label: qsTr("Show this computer's cursor"); desc: qsTr("In remote desktop mouse mode, this computer's pointer shows over the session as well as the host's. Ctrl+Alt+Shift+C switches it during a session")
+                SRow { visible: StreamingPreferences.absoluteMouseMode; label: qsTr("Show this computer's cursor"); desc: root.withKeys(qsTr("In remote desktop mouse mode, this computer's pointer shows over the session as well as the host's."), ShortcutManager.KB_CURSORHIDE)
                     PSwitch { checked: StreamingPreferences.showLocalCursor; onToggled: function (v) { StreamingPreferences.showLocalCursor = v; root.save() } } }
                 SRow { visible: StreamingPreferences.absoluteMouseMode; label: qsTr("Capture the mouse automatically when an app takes control of the pointer"); desc: qsTr("When an app on the host takes over the pointer, the mouse switches to captured mode, and back to remote desktop mode when the app shows its pointer again (menus, the desktop). Needs a Phase Desk host. The session menu changes it too")
                     PSwitch { checked: StreamingPreferences.autoCaptureMouse; onToggled: function (v) { StreamingPreferences.autoCaptureMouse = v; root.save() } } }
@@ -607,7 +612,7 @@ Rectangle {
                 title: qsTr("During a Session")
                 SRow { first: true; label: qsTr("Keep this screen awake"); desc: qsTr("Prevents the screen saver and sleep")
                     PSwitch { checked: StreamingPreferences.keepAwake; onToggled: function (v) { StreamingPreferences.keepAwake = v; root.save() } } }
-                SRow { label: qsTr("Close the host app when the session ends"); desc: qsTr("Disconnect always leaves it running")
+                SRow { label: qsTr("End the session when its window is closed"); desc: qsTr("Off: it stays open on the host, and Resume goes back to it. Disconnect always leaves it open")
                     PSwitch { checked: StreamingPreferences.quitAppAfter; onToggled: function (v) { StreamingPreferences.quitAppAfter = v; root.save() } } }
                 SRow { label: qsTr("Share the clipboard"); desc: qsTr("Copied text moves between this computer and the host. The host must allow it for this computer")
                     PSwitch { objectName: "pdShareClipboard"; checked: StreamingPreferences.shareClipboard; onToggled: function (v) { StreamingPreferences.shareClipboard = v; root.save() } } }
@@ -637,7 +642,7 @@ Rectangle {
                     Row { spacing: 12
                         Slider { id: sbTr; width: 260; from: 0; to: 90; stepSize: 5; value: StreamingPreferences.sessionButtonTransparency; onMoved: { StreamingPreferences.sessionButtonTransparency = Math.round(value); root.save() } }
                         Text { width: 50; horizontalAlignment: Text.AlignRight; anchors.verticalCenter: parent.verticalCenter; text: Math.round(sbTr.value) + "%"; font.family: c.mono; font.pixelSize: 13; color: c.text2 } } }
-                SRow { visible: StreamingPreferences.sessionButton; label: qsTr("Position"); desc: qsTr("Drag the button during a session to move it. Reset puts it back at the top centre")
+                SRow { visible: StreamingPreferences.sessionButton; label: qsTr("Position"); desc: qsTr("Drag the button during a session to move it. Reset puts it back at the top center")
                     PBtn { text: qsTr("Reset Position"); enabled: StreamingPreferences.sessionButtonMoved; opacity: enabled ? 1 : 0.5
                            onClicked: StreamingPreferences.resetSessionButtonPosition() } }
             }

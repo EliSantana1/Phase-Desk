@@ -25,8 +25,14 @@ AmbientCapabilities=
 # The host enters with E/I/A empty and sets NoNewPrivileges in the literal
 # first Linux statement of main(), before configuration or logging.
 NoNewPrivileges=no
+# A session cut short leaves the PC's sound on a silent output: give its own back after every
+# end of the host, and before a start in case an earlier host left it that way.
+ExecStartPre=-+/usr/libexec/vibeshine/vibepollo-machine-host return-sound
 ExecStart=/usr/libexec/vibeshine/vibepollo-machine-host run
+ExecStopPost=-+/usr/libexec/vibeshine/vibepollo-machine-host after-stop
 Restart=no
+# Someone stopped the host on purpose (lifetime::stopped_on_request): not a failure.
+SuccessExitStatus=86
 # Signal the supervisor, which forwards once to the GPU-owning host. Its
 # broker clients must survive until capture drains and the host closes them.
 KillMode=mixed

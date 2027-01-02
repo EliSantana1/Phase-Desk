@@ -335,6 +335,8 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
     // PyroWave Test (7.0.0): Vibeshine/Vibepollo 2.0.1 announce their paired UDP probe here.
     this->pointerFlat = NvHTTP::getXmlString(serverInfo, "PhaseDeskPointerFlat") == "1";
     this->hostAppVersion = NvHTTP::getXmlString(serverInfo, "PhaseDeskHostVersion");
+    this->pdHosts = NvHTTP::getXmlString(serverInfo, "PdHosts");
+    this->runningDisplay = NvHTTP::getXmlString(serverInfo, "PdRunningDisplay");
     {
         static const QRegularExpression plain(QStringLiteral("^[0-9]+(\\.[0-9]+){1,3}$"));
         const QString hostUpdate = NvHTTP::getXmlString(serverInfo, "PhaseDeskHostUpdate");
@@ -415,6 +417,26 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
             this->tailscaleAddress = this->remoteAddress;
         }
         this->remoteAddress = NvAddress();
+    }
+
+    // Phase Desk Host 0.1.11 and later report the computer's private addresses on all its networks
+    // (PdAddresses: home network, ZeroTier, Tailscale ...). They are kept with the addresses this
+    // computer was seen at, so it is found on a network it never answered on from here, without
+    // anybody typing an address. Only plain private IPv4 addresses are taken from a host.
+    {
+        const QStringList reported = NvHTTP::getXmlString(serverInfo, "PdAddresses").split(',', Qt::SkipEmptyParts);
+        int taken = 0;
+        for (const QString& part : reported) {
+            const QString text = part.trimmed();
+            QHostAddress a;
+            if (!a.setAddress(text) || a.protocol() != QAbstractSocket::IPv4Protocol) continue;
+            if (!PdNetwork::isPrivateV4(a) || a.isInSubnet(QHostAddress("169.254.0.0"), 16)) continue;
+            const NvAddress addr(a.toString(), http.httpPort());
+            const QString s = addr.address() + ":" + QString::number(addr.port());
+            if (!this->seenAddresses.contains(s)) this->seenAddresses.append(s);
+            if (addr.isTailscaleRange() && this->tailscaleAddress.isNull()) this->tailscaleAddress = addr;
+            if (++taken >= 6) break;
+        }
     }
 
     // Real Nvidia host software (GeForce Experience and RTX Experience) both use the 'Mjolnir'
@@ -915,12 +937,15 @@ bool NvComputer::update(const NvComputer& that)
     ASSIGN_IF_CHANGED(pyrowaveTestable);
     ASSIGN_IF_CHANGED(pointerFlat);
     ASSIGN_IF_CHANGED(hostAppVersion);
+    // Only a paired (HTTPS) answer carries the list: a plain one must not wipe it.
+    ASSIGN_IF_CHANGED_AND_NONEMPTY(pdHosts);
     ASSIGN_IF_CHANGED(hostAppUpdate);
     ASSIGN_IF_CHANGED(virtualDisplayCapable);
     ASSIGN_IF_CHANGED(virtualDisplayKnown);
     ASSIGN_IF_CHANGED(virtualDisplayUnavailable);
     ASSIGN_IF_CHANGED(virtualDisplayUnavailableDetail);
     ASSIGN_IF_CHANGED(currentGameId);
+    ASSIGN_IF_CHANGED(runningDisplay);
     // Phase Desk: an update found by some other route (an mDNS answer, a host-reported
     // address) never moves a computer off the network it is on when that network is the
     // one chosen under Connect Using, or — with no choice made — the local network.
@@ -969,13 +994,24 @@ bool NvComputer::update(const NvComputer& that)
 
 bool NvComputer::isThisComputer() const
 {
+    if (PdNetwork::isOwnMac(macAddress) || PdNetwork::isOwnMac(wakeMacAddress)) return true;
+    // It answers on an address this computer has: there is nobody else there.
+    if (!activeAddress.isNull() && PdNetwork::isOwnHost(activeAddress.address())) return true;
+
     // The public internet address is left out on purpose: every computer behind the same
     // router shares it.
-    for (const NvAddress* a : { &localAddress, &manualAddress, &ipv6Address, &activeAddress }) {
-        if (!a->isNull() && PdNetwork::isOwnHost(a->address())) return true;
+    bool sameAddress = false;
+    for (const NvAddress* a : { &localAddress, &manualAddress, &ipv6Address }) {
+        if (!a->isNull() && PdNetwork::isOwnHost(a->address())) sameAddress = true;
     }
     for (const QString& s : seenAddresses) {
-        if (PdNetwork::isOwnHost(s)) return true;
+        if (PdNetwork::isOwnHost(s)) sameAddress = true;
     }
-    return PdNetwork::isOwnMac(macAddress) || PdNetwork::isOwnMac(wakeMacAddress);
+    if (!sameAddress) return false;
+
+    // A saved address alone is no proof away from home: private addresses repeat from network
+    // to network, so a laptop elsewhere can have been given the very one the computer has at
+    // home, and that computer, reached over a VPN, was taken for this one and left out of the
+    // list. Then the name decides.
+    return PdNetwork::isOwnHost(name);
 }

@@ -156,8 +156,10 @@ namespace input::validation {
   }
 
   std::optional<normalized_touch_port_t> normalize_touch_port(const touch_port_t &touch_port, std::pair<float, float> &coords) {
-    const float monitor_logical_w = (touch_port.width * touch_port.scalar_inv) / touch_port.scalar_tpcoords;
-    const float monitor_logical_h = (touch_port.height * touch_port.scalar_inv) / touch_port.scalar_tpcoords;
+    // Phase Desk: the monitor is the picture without its black bars. With them counted in, a
+    // touch on a stream of another shape (a phone on a 16:9 screen) landed beside the finger.
+    const float monitor_logical_w = ((touch_port.width - 2 * touch_port.client_offset_x) * touch_port.scalar_inv) / touch_port.scalar_tpcoords;
+    const float monitor_logical_h = ((touch_port.height - 2 * touch_port.client_offset_y) * touch_port.scalar_inv) / touch_port.scalar_tpcoords;
     if (monitor_logical_w <= 0.0f || monitor_logical_h <= 0.0f) {
       return std::nullopt;
     }

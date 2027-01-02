@@ -438,6 +438,24 @@ if(SUNSHINE_TEST_ENABLE_COMPONENT)
     set_tests_properties(test_component_nvhttp_bitrate_policy PROPERTIES TIMEOUT 30)
 endif()
 
+# Phase Desk: the PdHosts field (other hosts at home) a paired app gets. Text rules only.
+sunshine_add_test_target(
+    NAME test_fast_lan_hosts_text
+    CATEGORY fast
+    TEST_SOURCES unit/test_lan_hosts_text_standalone.cpp)
+
+# Linux virtual mice: a button is released on the device that pressed it. No device is created.
+sunshine_add_test_target(
+    NAME test_fast_mouse_button_release
+    CATEGORY fast
+    TEST_SOURCES unit/test_mouse_button_release_standalone.cpp)
+
+# The pointer map of a running capture follows the desktop (Remote Monitor added or removed).
+sunshine_add_test_target(
+    NAME test_fast_input_geometry
+    CATEGORY fast
+    TEST_SOURCES unit/test_input_geometry_standalone.cpp)
+
 sunshine_add_test_target(
     NAME test_fast_update_release
     CATEGORY fast

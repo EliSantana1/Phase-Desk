@@ -67,6 +67,11 @@ namespace platf {
       const mangohud::launch_policy_t &policy,
       const proton_launch_environment_t environment
     ) {
+      // Part of the optional compatibility package. Without it there is nothing to prepare, and
+      // nothing to warn about at every session start.
+      if (access("/usr/libexec/vibeshine/vibepollo-global-limiter.py", F_OK) != 0) {
+        return {};
+      }
       const bool proton = mangohud::proton_provider_selected(config::frame_limiter.provider);
       gchar *mangohud_path = g_find_program_in_path("mangohud");
       const bool available = mangohud_path != nullptr;

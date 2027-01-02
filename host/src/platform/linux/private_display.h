@@ -99,6 +99,12 @@ namespace platf::linux_private_display {
   /** Release only this client's connector reservation; topology apply performs the disable. */
   bool remote_remove_owned_display(const std::string &client_uuid);
 
+  /**
+   * The PC's own screens as they were on before the sessions, as far as they are still connected.
+   * Empty when nothing was saved or none was on.
+   */
+  std::vector<remote_display_topology::node_t> saved_physical_screens();
+
   std::optional<display_target::observation_t> observe_exact_target(const display_target::descriptor_t &target);
 
   /** Inspect stable ownership while constructing the Remote Monitor baseline. */
@@ -134,10 +140,18 @@ namespace platf::linux_private_display {
 
   /**
    * The cached layout for an output, without querying KScreen: cheap enough to call on
-   * every encode iteration. Refreshed by desktop_output_geometry() and after every
-   * Remote Monitor topology change.
+   * every encode iteration. Refreshed by desktop_output_geometry(), after every
+   * Remote Monitor topology change, and by watch_layout().
    */
   std::optional<live_output_geometry_t> cached_output_geometry(const std::string &output_name);
+
+  /**
+   * Keeps that layout right while anything holds the result: scaling changed in the
+   * desktop's settings, another screen switched on or off or moved in the middle of a
+   * session put the pointer somewhere else until the next session. Sleeps until the
+   * desktop reports a change. Null where the layout isn't read from KScreen.
+   */
+  std::shared_ptr<void> watch_layout();
   /** A reservation remains authoritative while the connector is absent during a modeset. */
   bool is_reserved_output(const std::string &output_name);
 #ifdef SUNSHINE_BUILD_SESSION_KWIN_CAPTURE

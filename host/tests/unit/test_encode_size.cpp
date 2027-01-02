@@ -19,18 +19,18 @@ namespace {
     EXPECT_EQ(fit_encode_size_to_display(3840, 2160, 1920, 1080), (encode_size_t {1920, 1080}));
   }
 
-  TEST(EncodeSize, LargerInOneDirectionKeepsItsShapeAndFitsTheDisplay) {
-    // Taller than the display, narrower than it: the height decides.
-    EXPECT_EQ(fit_encode_size_to_display(1920, 1440, 2560, 1080), (encode_size_t {1440, 1080}));
+  TEST(EncodeSize, LargerInOneDirectionIsEncodedAsAsked) {
+    // The display is made smaller to fit, never larger; a smaller frame would only cost sharpness.
+    EXPECT_EQ(fit_encode_size_to_display(1920, 1440, 2560, 1080), (encode_size_t {1920, 1440}));
+    EXPECT_EQ(fit_encode_size_to_display(2560, 1080, 1920, 1200), (encode_size_t {2560, 1080}));
+    // A screen in portrait, and a 3:2 tablet, seen on a 16:9 screen.
+    EXPECT_EQ(fit_encode_size_to_display(1920, 1080, 1080, 1920), (encode_size_t {1920, 1080}));
+    EXPECT_EQ(fit_encode_size_to_display(2560, 1440, 2304, 1536), (encode_size_t {2560, 1440}));
   }
 
   TEST(EncodeSize, RequestThatFitsIsEncodedAsAsked) {
     EXPECT_EQ(fit_encode_size_to_display(1920, 1080, 2560, 1440), (encode_size_t {1920, 1080}));
     EXPECT_EQ(fit_encode_size_to_display(2560, 1440, 2560, 1440), (encode_size_t {2560, 1440}));
-  }
-
-  TEST(EncodeSize, LargerInOneDirectionOnlyStillFits) {
-    EXPECT_EQ(fit_encode_size_to_display(2560, 1080, 1920, 1200), (encode_size_t {1920, 810}));
   }
 
   TEST(EncodeSize, SizesAreEvenAndNeverLargerThanTheRequest) {

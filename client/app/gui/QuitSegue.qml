@@ -55,6 +55,7 @@ Item {
         Rectangle {
             width: parent.width; height: 4; radius: 2; color: pc.lineSoft
             clip: true
+            visible: !quitSegue.failed
             Rectangle {
                 id: sweep
                 width: parent.width * 0.3; height: parent.height; radius: 2; color: pc.accent
@@ -78,7 +79,7 @@ Item {
         // Display a failed dialog if we got an error, and wait for it to close before popping
         if (error !== undefined) {
             nextSession = null
-            stageSpinner.visible = false
+            failed = true
             errorDialog.text = error
             errorDialog.open()
             console.error(error)
@@ -109,6 +110,7 @@ Item {
         }
     }
 
+    property bool failed: false     // the host refused; the message is up
     property bool _started: false
     StackView.onActivating: _start()
     StackView.onActivated: _start()

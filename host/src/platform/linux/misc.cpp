@@ -21,6 +21,7 @@
 #include <dlfcn.h>
 #include <gio/gio.h>  // For RTKit
 #include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/udp.h>
 #include <pwd.h>
@@ -55,6 +56,7 @@
 #include "graphics.h"
 #include "misc.h"
 #include "render_device.h"
+#include "session_clipboard.h"
 #ifdef SUNSHINE_BUILD_KWIN
   #include "session_screencast.h"
 #endif
@@ -280,6 +282,30 @@ namespace platf {
     }
 
     return {port, std::string {data}};
+  }
+
+  std::vector<std::string> get_local_addresses() {
+    std::vector<std::string> out;
+    auto ifaddrs = get_ifaddrs();
+    for (auto pos = ifaddrs.get(); pos != nullptr; pos = pos->ifa_next) {
+      if (!pos->ifa_addr || pos->ifa_addr->sa_family != AF_INET || !pos->ifa_name) {
+        continue;
+      }
+      if (!(pos->ifa_flags & IFF_UP) || (pos->ifa_flags & IFF_LOOPBACK)) {
+        continue;
+      }
+      // Bridges of containers and virtual machines: no other device can reach this computer there.
+      const std::string_view name {pos->ifa_name};
+      if (name.starts_with("docker") || name.starts_with("br-") || name.starts_with("virbr") || name.starts_with("veth") ||
+          name.starts_with("podman") || name.starts_with("lxc") || name.starts_with("cni")) {
+        continue;
+      }
+      auto text = from_sockaddr(pos->ifa_addr);
+      if (std::find(out.begin(), out.end(), text) == out.end()) {
+        out.emplace_back(std::move(text));
+      }
+    }
+    return out;
   }
 
   std::string get_mac_address(const std::string_view &address) {
@@ -1813,14 +1839,12 @@ namespace platf {
 
   std::string
     get_clipboard() {
-    // Placeholder
-    return "";
+    return session_clipboard::get();
   }
 
   bool
     set_clipboard(const std::string &content) {
-    // Placeholder
-    return false;
+    return session_clipboard::set(content);
   }
 
   std::string find_render_node_with_display() {

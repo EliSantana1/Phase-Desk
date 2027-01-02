@@ -1107,6 +1107,7 @@ namespace config {
     false,  // hide_tray_controls
     true,  // enable_pairing
     true,  // enable_discovery
+    true,  // pd_list_hosts
     false,  // envvar_compatibility_mode
     "en",  // locale
     default_min_log_level(),  // min_log_level
@@ -2326,6 +2327,7 @@ namespace config {
     bool_f(vars, "hide_tray_controls", sunshine.hide_tray_controls);
     bool_f(vars, "enable_pairing", sunshine.enable_pairing);
     bool_f(vars, "enable_discovery", sunshine.enable_discovery);
+    bool_f(vars, "pd_list_hosts", sunshine.pd_list_hosts);
     bool_f(vars, "envvar_compatibility_mode", sunshine.envvar_compatibility_mode);
     bool_f(vars, "notify_pre_releases", sunshine.notify_pre_releases);
     bool_f(vars, "legacy_ordering", sunshine.legacy_ordering);

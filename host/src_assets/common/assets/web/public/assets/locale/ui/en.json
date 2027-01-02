@@ -463,12 +463,16 @@
         "sections": {
           "display": "Display routing",
           "hdr": "HDR and presentation",
-          "identity": "Identity and permissions"
+          "identity": "Identity and permissions",
+          "commands": "Connect and disconnect commands"
         },
         "title": "Edit device",
         "use_common_value": "Use common setting: {value}",
         "allow_sleep": "Allow this device to put the PC to sleep",
-        "allow_sleep_description": "Separate permission for compatible clients and Windows hosts with native sleep support. Sleep requires every host application and stream to be closed. Disabled by default."
+        "allow_sleep_description": "Separate permission for compatible clients and Windows hosts with native sleep support. Sleep requires every host application and stream to be closed. Disabled by default.",
+        "commands_description": "Commands this host runs when this device connects or disconnects.",
+        "commands_empty": "No commands yet.",
+        "remove_command": "Remove command {number}"
       },
       "common_settings_title": "Common host settings unavailable",
       "common_settings_unavailable": "The common host settings could not be loaded. Existing client overrides are preserved, but inherited values may be incomplete.",
@@ -1262,7 +1266,7 @@
       "readiness": {
         "attention": "Needs attention",
         "ready": "Ready to stream",
-        "readyDetail": "Connect with Phase Desk or another Moonlight-compatible client, or start a stream in your browser.",
+        "readyDetail": "Connect with Phase Desk or another Moonlight-compatible client.",
         "remoteSessionActive": "A remote session is active.",
         "streaming": "Streaming now",
         "hostStatus": "Host status"

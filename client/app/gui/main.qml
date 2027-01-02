@@ -56,10 +56,13 @@ ApplicationWindow {
     // is benign. Qt.callLater defers the actual quit by one event-loop tick so
     // the windowed transition is applied before teardown begins.
     property bool _quitting: false
+    // The only screen can be away for a moment (unplugged, or its mode is being changed as a
+    // full-screen session ends). Qt then has nothing to put a window on, and showNormal() crashes.
+    function _hasScreen() { return Qt.application.screens.length > 0 }
     function quitApp() {
         if (_quitting) return
         _quitting = true
-        if (window.visibility === Window.FullScreen)
+        if (window.visibility === Window.FullScreen && _hasScreen())
             window.showNormal()
         Qt.callLater(Qt.quit)
     }
@@ -140,7 +143,7 @@ ApplicationWindow {
     function restoreAfterStream() {
         window.visible = true
 
-        if (_preStreamVisibility === Window.FullScreen) {
+        if (_preStreamVisibility === Window.FullScreen && _hasScreen()) {
             // Full-screen path only: this is the only path where the binding is lost.
             if (SystemProperties.isGamingPostureDevice) {
                 SystemProperties.recreateNativeWindow()
@@ -150,7 +153,7 @@ ApplicationWindow {
             // Deferred by one event-loop tick on purpose: applied in the same tick, Qt
             // coalesces the two state changes into one.
             Qt.callLater(function() {
-                window.showFullScreen()
+                if (window._hasScreen()) window.showFullScreen()
             })
         }
     }
@@ -199,8 +202,19 @@ ApplicationWindow {
             if (!_wayland) { winPrefs.x = x; winPrefs.y = y; winPrefs.hasPos = true }
             winPrefs.maximized = false
         } else if (visibility === Window.Maximized) {
-            winPrefs.maximized = true
+            if (!_maximizedToFit) winPrefs.maximized = true
         }
+    }
+    // The size it would open with does not fit this screen: a 1920 × 1080 laptop at 150 % has
+    // room for 1280 × 720, and the window reached below the taskbar. The desktop knows what is
+    // free (Wayland does not tell the app), so it opens maximized there. Not remembered as a
+    // choice: on a larger screen it is a window again.
+    property bool _maximizedToFit: false
+    function _tooBigForScreen() {
+        var w = winPrefs.w > 0 ? winPrefs.w : width, h = winPrefs.h > 0 ? winPrefs.h : height
+        var availW = Screen.desktopAvailableWidth > 0 ? Math.min(Screen.width, Screen.desktopAvailableWidth) : Screen.width
+        var availH = Screen.desktopAvailableHeight > 0 ? Math.min(Screen.height, Screen.desktopAvailableHeight) : Screen.height
+        return availW > 0 && availH > 0 && (w > availW || h > availH - 32)
     }
     // The saved size, shrunk to fit the screen it opens on; the saved place only if it is
     // still on a screen (a monitor may have been unplugged since).
@@ -336,8 +350,9 @@ ApplicationWindow {
             } else {
                 // "In a window": the size (and, on Windows, the place) it had last time, and
                 // maximized again if it was closed maximized.
+                window._maximizedToFit = !winPrefs.maximized && window._tooBigForScreen()
                 window._restoreGeometry()
-                if (winPrefs.maximized) window.showMaximized()
+                if (winPrefs.maximized || window._maximizedToFit) window.showMaximized()
                 else window.show()
             }
             Qt.callLater(function () { window._geometryReady = true })
@@ -385,14 +400,6 @@ ApplicationWindow {
             unmappedGamepadDialog.unmappedGamepads = SystemProperties.unmappedGamepads
             unmappedGamepadDialog.open()
         }
-    }
-
-    function goBack() {
-        if (stackView.busy) {
-            return
-        }
-
-        stackView.pop()
     }
 
     StackView {
@@ -461,31 +468,8 @@ ApplicationWindow {
             }
         }
 
-        Keys.onEscapePressed: {
-            if (!toolBar.visible || stackView.busy) {
-                return
-            }
-
-            if (depth > 1) {
-                goBack()
-            }
-            else {
-                quitConfirmationDialog.open()
-            }
-        }
-
-        Keys.onBackPressed: {
-            if (!toolBar.visible || stackView.busy) {
-                return
-            }
-
-            if (depth > 1) {
-                goBack()
-            }
-            else {
-                quitConfirmationDialog.open()
-            }
-        }
+        // Esc and Back belong to the page (PhaseShell.qml). Moonlight's handlers here asked for a
+        // tool bar Phase Desk does not have.
 
         // ⚠️ No Keys.onMenuPressed (8.0.0). Moonlight opened Settings on an X nobody took, so X
         // opened Settings wherever a page has no use for it (the StreamTweak section) and no
@@ -620,16 +604,6 @@ ApplicationWindow {
         headerText: qsTr("Unrecognized Controller")
         property string unmappedGamepads : ""
         text: qsTr("Phase Desk detected controllers without a mapping:") + "\n" + unmappedGamepads
-    }
-
-    // This dialog appears when quitting via keyboard or gamepad button
-    NavigableMessageDialog {
-        id: quitConfirmationDialog
-        headerText: qsTr("Quit Phase Desk")
-        standardButtons: Dialog.Yes | Dialog.No
-        text: qsTr("Quit Phase Desk?")
-        // For keyboard/gamepad navigation
-        onAccepted: quitApp()
     }
 
     // HACK: This belongs in StreamSegue but keeping a dialog around after the parent

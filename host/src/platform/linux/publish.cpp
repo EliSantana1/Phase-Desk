@@ -4,6 +4,10 @@
  * @note Adapted from https://www.avahi.org/doxygen/html/client-publish-service_8c-example.html
  */
 // standard includes
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <mutex>
 #include <thread>
 
 // local includes
@@ -203,6 +207,41 @@ namespace avahi {
   simple_poll_new_fn simple_poll_new;
   simple_poll_free_fn simple_poll_free;
 
+  // Watching for other hosts (Phase Desk, platf::publish::browse below).
+  struct ServiceBrowser;
+  struct ServiceResolver;
+  struct Address;
+  struct StringList;
+
+  enum BrowserEvent {
+    BROWSER_NEW,  ///< A service appeared
+    BROWSER_REMOVE,  ///< A service was withdrawn
+    BROWSER_CACHE_EXHAUSTED,  ///< Everything from the cache has been reported
+    BROWSER_ALL_FOR_NOW,  ///< No more events are expected for now
+    BROWSER_FAILURE  ///< Browsing failed
+  };
+
+  enum ResolverEvent {
+    RESOLVER_FOUND,  ///< The service was resolved
+    RESOLVER_FAILURE  ///< Resolving failed
+  };
+
+  using LookupFlags = int;
+  using LookupResultFlags = int;
+
+  typedef void (*ServiceBrowserCallback)(ServiceBrowser *b, IfIndex interface, Protocol protocol, BrowserEvent event, const char *name, const char *type, const char *domain, LookupResultFlags flags, void *userdata);
+  typedef void (*ServiceResolverCallback)(ServiceResolver *r, IfIndex interface, Protocol protocol, ResolverEvent event, const char *name, const char *type, const char *domain, const char *host_name, const Address *a, uint16_t port, StringList *txt, LookupResultFlags flags, void *userdata);
+
+  typedef ServiceBrowser *(*service_browser_new_fn)(Client *client, IfIndex interface, Protocol protocol, const char *type, const char *domain, LookupFlags flags, ServiceBrowserCallback callback, void *userdata);
+  typedef ServiceResolver *(*service_resolver_new_fn)(Client *client, IfIndex interface, Protocol protocol, const char *name, const char *type, const char *domain, Protocol aprotocol, LookupFlags flags, ServiceResolverCallback callback, void *userdata);
+  typedef int (*service_resolver_free_fn)(ServiceResolver *);
+  typedef char *(*address_snprint_fn)(char *ret_s, size_t length, const Address *a);
+
+  service_browser_new_fn service_browser_new;
+  service_resolver_new_fn service_resolver_new;
+  service_resolver_free_fn service_resolver_free;
+  address_snprint_fn address_snprint;
+
   int init_common() {
     static void *handle {nullptr};
     static bool funcs_loaded = false;
@@ -270,6 +309,39 @@ namespace avahi {
     };
 
     if (dyn::load(handle, funcs)) {
+      return -1;
+    }
+
+    funcs_loaded = true;
+    return 0;
+  }
+
+  /// The calls for watching, loaded apart from the publishing ones so a missing one cannot stop publishing.
+  int init_browse() {
+    if (init_client()) {
+      return -1;
+    }
+
+    static bool funcs_loaded = false;
+    if (funcs_loaded) {
+      return 0;
+    }
+
+    void *common = dyn::handle({"libavahi-common.so.3", "libavahi-common.so"});
+    void *client = dyn::handle({"libavahi-client.so.3", "libavahi-client.so"});
+    if (!common || !client) {
+      return -1;
+    }
+
+    std::vector<std::tuple<dyn::apiproc *, const char *>> common_funcs {
+      {(dyn::apiproc *) &address_snprint, "avahi_address_snprint"},
+    };
+    std::vector<std::tuple<dyn::apiproc *, const char *>> client_funcs {
+      {(dyn::apiproc *) &service_browser_new, "avahi_service_browser_new"},
+      {(dyn::apiproc *) &service_resolver_new, "avahi_service_resolver_new"},
+      {(dyn::apiproc *) &service_resolver_free, "avahi_service_resolver_free"},
+    };
+    if (dyn::load(common, common_funcs) || dyn::load(client, client_funcs)) {
       return -1;
     }
 
@@ -386,7 +458,10 @@ namespace platf::publish {
         create_services(c);
         break;
       case avahi::CLIENT_FAILURE:
-        BOOST_LOG(error) << "Client failure: "sv << avahi::strerror(avahi::client_errno(c));
+        // Phase Desk: the avahi service was stopped or restarted (a system update does that).
+        // start() connects again; this host must not stay invisible until its own restart.
+        BOOST_LOG(warning) << "The avahi service is gone ("sv << avahi::strerror(avahi::client_errno(c))
+                           << "). This host is announced again as soon as it is back."sv;
         avahi::simple_poll_quit(poll.get());
         break;
       case avahi::CLIENT_S_COLLISION:
@@ -399,6 +474,44 @@ namespace platf::publish {
     }
   }
 
+  std::atomic<bool> announce_stopping {false};
+  std::mutex announce_lock;  // guards the lifetime of poll against deinit_t
+
+  /// Announces this host until it is stopped. Whenever the avahi daemon goes away, or is not
+  /// there yet, it waits and connects again.
+  void announce() {
+    platf::set_thread_name("publish::avahi");
+    while (!announce_stopping) {
+      {
+        std::lock_guard lg {announce_lock};
+        poll.reset(avahi::simple_poll_new());
+      }
+      if (!poll) {
+        BOOST_LOG(error) << "Failed to create simple poll object."sv;
+        return;
+      }
+      int error = 0;
+      // NO_FAIL: wait for the daemon instead of failing when it is not there yet.
+      client.reset(avahi::client_new(avahi::simple_poll_get(poll.get()), avahi::CLIENT_NO_FAIL, client_callback, nullptr, &error));
+      if (!client) {
+        BOOST_LOG(warning) << "Could not connect to the avahi service: "sv << avahi::strerror(error);
+      } else if (!announce_stopping) {
+        avahi::simple_poll_loop(poll.get());
+      }
+      // The poll loop no longer services this client. Its entry group is owned by the client,
+      // so never retain a dangling group.
+      client.reset();
+      group = nullptr;
+      {
+        std::lock_guard lg {announce_lock};
+        poll.reset();
+      }
+      for (int i = 0; i < 50 && !announce_stopping; ++i) {
+        std::this_thread::sleep_for(100ms);
+      }
+    }
+  }
+
   class deinit_t: public ::platf::deinit_t {
   public:
     std::thread poll_thread;
@@ -408,15 +521,17 @@ namespace platf::publish {
     }
 
     ~deinit_t() override {
-      if (avahi::simple_poll_quit && poll) {
-        avahi::simple_poll_quit(poll.get());
+      announce_stopping = true;
+      {
+        std::lock_guard lg {announce_lock};
+        if (poll) {
+          avahi::simple_poll_quit(poll.get());
+        }
       }
 
       if (poll_thread.joinable()) {
         poll_thread.join();
       }
-
-      poll.reset();
     }
   };
 
@@ -425,34 +540,142 @@ namespace platf::publish {
       return nullptr;
     }
 
-    platf::set_thread_name("publish::avahi");
-
-    int avhi_error;
-
-    poll.reset(avahi::simple_poll_new());
-    if (!poll) {
-      BOOST_LOG(error) << "Failed to create simple poll object."sv;
-      return nullptr;
-    }
-
     auto instance_name = net::mdns_instance_name(platf::get_host_name());
     name.reset(avahi::strdup(instance_name.c_str()));
 
-    client.reset(
-      avahi::client_new(avahi::simple_poll_get(poll.get()), avahi::ClientFlags(0), client_callback, nullptr, &avhi_error)
-    );
+    announce_stopping = false;
+    return std::make_unique<deinit_t>(std::thread {announce});
+  }
 
-    if (!client) {
-      BOOST_LOG(error) << "Failed to create client: "sv << avahi::strerror(avhi_error);
-      return nullptr;
+  // ---- Phase Desk: watching for other hosts (src/lan_hosts.h) ----
+  //
+  // The watcher has its own avahi client and its own poll loop. It works with announcing switched
+  // off, it announces nothing itself, and when the avahi daemon goes away it waits and connects
+  // again instead of ending.
+  namespace watch {
+    std::function<void(const found_host_t &)> found;
+    std::atomic<bool> stopping {false};
+    std::mutex poll_lock;
+    avahi::SimplePoll *poll = nullptr;  // while the loop runs
+    bool browsing = false;
+
+    void quit_loop() {
+      std::lock_guard lg {poll_lock};
+      if (poll) {
+        avahi::simple_poll_quit(poll);
+      }
     }
 
-    return std::make_unique<deinit_t>(std::thread {[]() {
-      avahi::simple_poll_loop(poll.get());
-      // The poll loop no longer services this client after shutdown or failure.
-      // Its entry group is owned by the client, so never retain a dangling group.
-      client.reset();
-      group = nullptr;
-    }});
+    void resolve_callback(avahi::ServiceResolver *r, avahi::IfIndex, avahi::Protocol, avahi::ResolverEvent event, const char *name, const char *, const char *, const char *, const avahi::Address *a, uint16_t port, avahi::StringList *, avahi::LookupResultFlags, void *) {
+      if (event == avahi::RESOLVER_FOUND && name && a && found) {
+        char address[64] {};  // AVAHI_ADDRESS_STR_MAX is 40
+        if (avahi::address_snprint(address, sizeof(address), a)) {
+          found(found_host_t {name, address, port, false});
+        }
+      }
+      avahi::service_resolver_free(r);
+    }
+
+    void browse_callback(avahi::ServiceBrowser *, avahi::IfIndex interface, avahi::Protocol protocol, avahi::BrowserEvent event, const char *name, const char *type, const char *domain, avahi::LookupResultFlags, void *userdata) {
+      auto c = static_cast<avahi::Client *>(userdata);
+      switch (event) {
+        case avahi::BROWSER_NEW:
+          // IPv4 addresses only; the resolver frees itself in its callback.
+          if (!avahi::service_resolver_new(c, interface, protocol, name, type, domain, avahi::PROTO_INET, 0, resolve_callback, nullptr)) {
+            BOOST_LOG(debug) << "Could not resolve "sv << (name ? name : "") << ": "sv << avahi::strerror(avahi::client_errno(c));
+          }
+          break;
+        case avahi::BROWSER_REMOVE:
+          if (name && found) {
+            found(found_host_t {name, {}, 0, true});
+          }
+          break;
+        case avahi::BROWSER_FAILURE:
+          BOOST_LOG(debug) << "Watching for hosts failed: "sv << avahi::strerror(avahi::client_errno(c));
+          quit_loop();
+          break;
+        case avahi::BROWSER_CACHE_EXHAUSTED:
+        case avahi::BROWSER_ALL_FOR_NOW:;
+      }
+    }
+
+    void client_callback(avahi::Client *c, avahi::ClientState state, void *) {
+      switch (state) {
+        case avahi::CLIENT_S_RUNNING:
+        case avahi::CLIENT_S_COLLISION:
+        case avahi::CLIENT_S_REGISTERING:
+          // Any of these means the daemon is there. The browser belongs to the client and goes with it.
+          if (!browsing) {
+            browsing = avahi::service_browser_new(c, avahi::IF_UNSPEC, avahi::PROTO_UNSPEC, platf::SERVICE_TYPE.data(), nullptr, 0, browse_callback, c) != nullptr;
+            if (!browsing) {
+              BOOST_LOG(debug) << "Could not watch for hosts: "sv << avahi::strerror(avahi::client_errno(c));
+            }
+          }
+          break;
+        case avahi::CLIENT_FAILURE:
+          BOOST_LOG(debug) << "Watching for hosts: "sv << avahi::strerror(avahi::client_errno(c));
+          quit_loop();
+          break;
+        case avahi::CLIENT_CONNECTING:;
+      }
+    }
+
+    void run() {
+      platf::set_thread_name("publish::browse");
+      while (!stopping) {
+        poll_t loop {avahi::simple_poll_new()};
+        if (!loop) {
+          break;
+        }
+        {
+          std::lock_guard lg {poll_lock};
+          poll = loop.get();
+        }
+        browsing = false;
+        int error = 0;
+        // NO_FAIL: wait for the daemon instead of failing when it is not there yet.
+        client_t watcher {avahi::client_new(avahi::simple_poll_get(loop.get()), avahi::CLIENT_NO_FAIL, client_callback, nullptr, &error)};
+        if (watcher && !stopping) {
+          avahi::simple_poll_loop(loop.get());
+        }
+        {
+          std::lock_guard lg {poll_lock};
+          poll = nullptr;
+        }
+        watcher.reset();  // frees its browser and resolvers
+        loop.reset();
+        // The daemon went away, or was never there: try again in ten seconds.
+        for (int i = 0; i < 100 && !stopping; ++i) {
+          std::this_thread::sleep_for(100ms);
+        }
+      }
+    }
+
+    class deinit_t: public ::platf::deinit_t {
+    public:
+      std::thread thread;
+
+      explicit deinit_t(std::thread thread):
+          thread {std::move(thread)} {
+      }
+
+      ~deinit_t() override {
+        stopping = true;
+        quit_loop();
+        if (thread.joinable()) {
+          thread.join();
+        }
+        found = nullptr;
+      }
+    };
+  }  // namespace watch
+
+  [[nodiscard]] std::unique_ptr<::platf::deinit_t> browse(std::function<void(const found_host_t &)> found) {
+    if (!found || avahi::init_browse()) {
+      return nullptr;
+    }
+    watch::found = std::move(found);
+    watch::stopping = false;
+    return std::make_unique<watch::deinit_t>(std::thread {watch::run});
   }
 }  // namespace platf::publish

@@ -383,7 +383,7 @@ enum class adapter_output_match_e { no_match };
 auto adapter_drives_any_output(LUID, const std::vector<std::string> &) { return adapter_output_match_e::no_match; }
 }
 enum class ensure_display_readiness_e { existing_display };
-struct ensure_display_result { ensure_display_readiness_e readiness{}; bool create = false; };
+struct ensure_display_result {bool deferred_by_policy=false; ensure_display_readiness_e readiness{}; bool create = false; };
 '''
 for backend in ('SUNSHINE', 'SUDOVDA'):
     source = (root / f'src/platform/windows/virtual_display_{backend.lower()}.cpp').read_text()
@@ -484,38 +484,13 @@ int main() {
 }
 '''
 
-browser = (root/'src/webrtc_stream.cpp').read_text()
-browser = browser[browser.index('    std::optional<std::string> start_webrtc_capture('):]
-def guard_statement(marker):
-    begin = browser.index(marker)
-    return begin, browser[begin:browser.index('});', begin) + 3]
-recovery_guard = guard_statement('auto recovery_display_guard = util::fail_guard(')
-output_guard = guard_statement('auto output_override_guard = util::fail_guard(')
-lease_start = browser.index('std::optional<config::runtime_output_override_lease_t> pending_output_override_lease;')
-lease_statement = (lease_start, browser[lease_start:browser.index(';', lease_start) + 1])
-guard_order = common + r'''
-std::vector<std::string> events;
-namespace config {using runtime_output_override_lease_t=int;bool clear_runtime_output_name_override_if_lease(int){events.push_back("clear");return true;}}
-namespace nvhttp {void rollback_capture_display_recovery(const auto &){assert(events==std::vector<std::string>{"clear"});events.push_back("rollback");}}
-namespace util {
-template<class F> struct guard_t {F callback;~guard_t(){callback();}};
-template<class F> auto fail_guard(F callback){return guard_t<F>{callback};}
-}
-void fail_browser_start() {
- auto launch_session=std::make_shared<int>(1);
-''' + '\n'.join(body for _,body in sorted([recovery_guard,lease_statement,output_guard])) + r'''
- pending_output_override_lease=7;
-}
-int main(){fail_browser_start();assert(events==std::vector<std::string>({"clear","rollback"}));}
-'''
-
 http = function((root / 'src/nvhttp.cpp').read_text(), '    http_encoder_capabilities_t advertised_encoder_capabilities_for_http()')
 assert 'VDISPLAY::ensure_display(' not in http
 assert (root / 'src/main.cpp').read_text().count('VDISPLAY::ensure_display(required_adapter_luid, true)') == 1
 
 with tempfile.TemporaryDirectory(prefix='capture-launch-recovery-') as directory:
     directory = Path(directory)
-    for name, program in [('classification', classification), ('duplication', duplication), ('recovery', recovery), ('preservation', preservation), ('startup', startup), ('call-sites', call_sites), ('native-classification', classification_init), ('default-adapter', adapter_filters), ('browser-rollback-order', guard_order)]:
+    for name, program in [('classification', classification), ('duplication', duplication), ('recovery', recovery), ('preservation', preservation), ('startup', startup), ('call-sites', call_sites), ('native-classification', classification_init), ('default-adapter', adapter_filters)]:
         source = directory / f'{name}.cpp'
         binary = directory / name
         source.write_text(program)

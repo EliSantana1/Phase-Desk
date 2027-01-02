@@ -10,7 +10,8 @@
         "--socket=wayland",
         "--socket=fallback-x11",
         "--socket=pulseaudio",
-        "--device=dri",
+        "--device=all",
+        "--filesystem=xdg-run/gamescope-0",
         "--env=QT_QPA_PLATFORM=wayland;xcb",
         "--env=QML_DISABLE_DISK_CACHE=1"
     ],

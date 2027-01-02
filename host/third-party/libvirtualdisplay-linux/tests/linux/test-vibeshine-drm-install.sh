@@ -650,12 +650,9 @@ test_loaded_module_freshness() (
   fi
 
   printf 'CURRENT-SOURCE\n' >"$SYS_MODULE_ROOT/$MODULE_NAME/srcversion"
+  # Phase Desk: a new version number over the same source is the same driver: no restart is asked for.
   printf '1.0.0\n' >"$SYS_MODULE_ROOT/$MODULE_NAME/version"
-  if module_status; then
-    fail "stale loaded module version was accepted"
-  else
-    [[ $? -eq $RELOAD_REQUIRED_EXIT ]] || fail "stale version returned the wrong status"
-  fi
+  module_status || fail "a loaded module with the same source was rejected"
 
   rm -f -- "$SYS_MODULE_ROOT/$MODULE_NAME/srcversion"
   if module_status; then

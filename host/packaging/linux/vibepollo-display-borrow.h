@@ -79,6 +79,19 @@ static inline void display_borrow_note_mutation_unknown(int fd) {
   // lock is held. Never replace it with an unchecked post-mutation write.
   (void)fd;
 }
+// Phase Desk Host: the host watched the screens answer and hold still after a change that had
+// no confirmation, so that change is over. Only the plain '?' left by such a change is
+// forgotten: '!' stays, and so does a marker whose owner still holds the lock.
+static inline bool display_borrow_forget_settled(int fd) {
+  struct stat st;
+  char marker=0;
+  if(fd<0 || flock(fd,LOCK_EX|LOCK_NB))return false;
+  const bool clean=display_borrow_marker_clean(fd);
+  const bool forgotten=clean || (fstat(fd,&st)==0 && S_ISREG(st.st_mode) && st.st_size==1 &&
+    pread(fd,&marker,1,0)==1 && marker=='?' && display_borrow_clear_uncertainty(fd));
+  (void)flock(fd,LOCK_UN);
+  return forgotten;
+}
 static inline void display_borrow_poison(int fd) {
   // Upgrade the already-durable '?' to a diagnostic permanent marker. Both
   // values fence; a failed update cannot restore the empty state.
@@ -98,6 +111,17 @@ static inline bool display_borrow_acquire_lock(int fd,bool borrow,bool mutation)
     (void)flock(fd,LOCK_UN);return false;
   }
   return true;
+}
+// Phase Desk Host: for switching the screens on, which changes nothing else and may be repeated.
+// The plain '?' of an earlier change is no reason to refuse it: when the desktop answers this
+// request, it is through with the ones before. '!' still refuses.
+static inline bool display_borrow_acquire_wake(int fd) {
+  struct stat st;
+  char marker=0;
+  if(fd<0 || flock(fd,LOCK_EX|LOCK_NB))return false;
+  if(display_borrow_marker_clean(fd) ? display_borrow_mark_uncertain(fd) :
+     (fstat(fd,&st)==0 && S_ISREG(st.st_mode) && st.st_size==1 && pread(fd,&marker,1,0)==1 && marker=='?'))return true;
+  (void)flock(fd,LOCK_UN);return false;
 }
 static inline int display_borrow_inherited_lock(void) {
   const char *value=getenv(DISPLAY_BORROW_LOCK_ENV);

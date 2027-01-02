@@ -133,6 +133,9 @@ public:
     NvAddress activeAddress;
     uint16_t activeHttpsPort;
     int currentGameId;
+    // What the running session shows (serverinfo's PdRunningDisplay): "virtual", "desktop", or empty
+    // when nothing runs or the host does not say. Resume opens the same.
+    QString runningDisplay;
     QString gfeVersion;
     QString appVersion;
     QVector<NvDisplayMode> displayModes;
@@ -153,6 +156,11 @@ public:
     // PhaseDeskHostVersion / PhaseDeskHostUpdate); empty for other hosts.
     QString hostAppVersion;
     QString hostAppUpdate;
+    // Phase Desk Host 0.1.11 and later, to paired apps only: the other hosts it sees on its home
+    // network (serverinfo's PdHosts, "NAME|ID|PORT|ADDR,ADDR;..."; host/src/lan_hosts_text.h has
+    // the format). ComputerManager asks each one it does not know yet and lists it as a computer
+    // that is not paired, so a computer never seen at home is found from away. Never saved.
+    QString pdHosts;
     // The host can create a virtual display for a session (its /serverinfo VirtualDisplayCapable).
     // Hosts that can't, or that don't say (GFE, Sunshine without one), offer no Virtual Display.
     bool virtualDisplayCapable = false;

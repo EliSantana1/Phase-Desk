@@ -189,6 +189,31 @@ int main() {
     passed("actual normal owner cleanup waits for borrower pending/teardown; builtin create/remove retained");
   }
   {
+    // Phase Desk: the last session on a display of its own ends while another device keeps its
+    // Remote Monitor: the PC's own screens are composed with it again.
+    remote_display_topology::coordinator_t coordinator;
+    std::vector<std::vector<std::string>> applied;
+    int removes=0;
+    coordinator.set_runtime_callbacks({.create_or_reclaim=[](auto &,auto &,auto &){return true;},
+      .apply_composed_topology=[&](auto &nodes){
+        std::vector<std::string> names;
+        for(const auto &node:nodes)names.push_back((node.physical?"pc:":"own:")+node.id);
+        applied.push_back(names);return true;},
+      .exact_target_has_current_mode_and_dxgi=[](auto &,auto &)->std::optional<std::string>{return "Virtual-2";},
+      .remove_owned_display=[&](auto &){++removes;return true;},
+      .saved_physical_screens=[]{
+        remote_display_topology::node_t node;node.id="HDMI-A-1";node.physical=true;node.preexisting=true;node.active=true;node.primary=true;
+        node.layout_width=1920;node.layout_height=1080;
+        return std::vector<remote_display_topology::node_t> {node};}});
+    auto own=coordinator.reserve_normal_game_identity("owner","Game",{});assert(own.accepted);
+    const auto monitor=coordinator.activate_or_resume("second","Second",{},400);assert(monitor.accepted);
+    assert(!applied.empty() && std::ranges::find(applied.back(),"pc:HDMI-A-1")==applied.back().end());
+    coordinator.release_normal_game_identity("owner",own.token);
+    assert(removes==1);
+    assert((applied.back()==std::vector<std::string>{"pc:HDMI-A-1","own:second"}));
+    passed("the PC's own screens come back beside a Remote Monitor when the last own display goes");
+  }
+  {
     // Actual public monitor entrypoints, not a parallel selector model.
     int legacy=0;
     remote_session::register_exact_target_probe(ready);

@@ -42,6 +42,11 @@ public:
     // The same for QML (Connection Profiles' "Global setting" label): { found, kbps, auto }.
     Q_INVOKABLE QVariantMap codecBitrate(int videoCodecConfig) const;
 
+    // "Hide IP addresses": what stands on screen in place of an address (or a name entered as
+    // one). shownAddress() is the address itself while the setting is off.
+    Q_INVOKABLE static QString maskedAddress(const QString& address);
+    static QString shownAddress(const QString& address);
+
     // Phase Desk: this screen's resolution in real pixels, and the highest refresh rate it
     // offers at that resolution. "This screen" is the one the app's window is on.
     Q_INVOKABLE static QSize screenNativeSize();

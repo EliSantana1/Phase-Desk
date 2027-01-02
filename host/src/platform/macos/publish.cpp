@@ -123,4 +123,10 @@ namespace platf::publish {
     }
     return std::make_unique<deinit_t>(serviceRef);
   }
+
+  // Phase Desk: watching for other hosts (src/lan_hosts.h) is not built for macOS yet, so a
+  // macOS host lists none. DNSServiceBrowse and DNSServiceResolve of dns_sd.h are the calls for it.
+  [[nodiscard]] std::unique_ptr<::platf::deinit_t> browse(std::function<void(const found_host_t &)>) {
+    return nullptr;
+  }
 }  // namespace platf::publish

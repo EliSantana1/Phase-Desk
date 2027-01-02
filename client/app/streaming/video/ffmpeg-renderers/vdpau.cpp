@@ -467,6 +467,14 @@ int VDPAURenderer::getDecoderColorspace()
     return COLORSPACE_REC_601;
 }
 
+int VDPAURenderer::getDecoderColorRange()
+{
+    // FFmpeg's VDPAU decoder takes the stream's own pixel format, and a full-range H.264 stream
+    // has one it cannot allocate surfaces for (yuvj420p): no picture at all. Limited range works
+    // for every codec.
+    return COLOR_RANGE_LIMITED;
+}
+
 int VDPAURenderer::getDecoderCapabilities()
 {
     return CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC |

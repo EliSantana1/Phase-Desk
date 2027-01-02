@@ -40,14 +40,14 @@ PdDialog {
         width: parent.width
         maximumLength: 17
         font.family: pc.mono
-        hint: "D8:BB:C1:52:0E:9F"
+        hint: "00:1A:2B:3C:4D:5E"
         inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhUppercaseOnly
         Keys.onReturnPressed: dlg._save()
         Keys.onEnterPressed: dlg._save()
     }
     PdText {
         text: dlg._valid ? qsTr("Optional. For a computer with a second network card. Leave empty for none.")
-                         : qsTr("Twelve hexadecimal digits, like D8:BB:C1:52:0E:9F")
+                         : qsTr("Twelve hexadecimal digits, like 00:1A:2B:3C:4D:5E")
         color: dlg._valid ? pc.text3 : pc.danger; font.pixelSize: 13
     }
     actions: [

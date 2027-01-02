@@ -978,7 +978,7 @@ int main() {
  assert(frame_limiter_active_provider() == frame_limiter_provider::none);
  auto joining_policy = policy;
  joining_policy.fps = 24;
- frame_limiter_streaming_start(frame_limiter_owner::webrtc, joining_policy);
+ frame_limiter_streaming_start(frame_limiter_owner::application, joining_policy);
  frame_limiter_streaming_stop(owner);
 
  nvcp_recovery_pending = false;
@@ -998,7 +998,7 @@ int main() {
  assert(frame_limiter_active_provider() == frame_limiter_provider::nvidia_control_panel);
  assert(calls.size() == 2 && calls.back().limit && calls.back().fps == 60);
  assert(calls.back().vsync && calls.back().smooth_motion && !retry_pool::pending_retry);
- frame_limiter_streaming_stop(frame_limiter_owner::webrtc);
+ frame_limiter_streaming_stop(frame_limiter_owner::application);
 
  // Keep either committed override while the cap write and then its save fail.
  for (bool want_vsync : {true, false}) {

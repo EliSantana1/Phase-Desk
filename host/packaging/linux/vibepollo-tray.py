@@ -26,6 +26,7 @@ import xml.etree.ElementTree as ElementTree
 
 CONTROLLER = "vibepollo-session-controller.service"
 HOST = "vibepollo.service"
+STOP_REQUEST = Path("/run/vibepollo/stopped-on-request")
 SCOPES = {"/api/session/status": "GET", "/api/apps/close": "POST"}
 APP_NAME = "Phase Desk Host"
 ICON_DIR = Path("/usr/share/icons/hicolor/scalable/status")
@@ -39,6 +40,20 @@ STATE_ICONS = {
     "stopped": ("phase-desk-host-locked", "phase-desk-host-stopped-symbolic"),
 }
 ICON_STYLES = ("color", "mono")
+DEFAULT_PAGE_PORT = 47990
+# The port of the host's page, as the running host reports it in its service status.
+_page_port = {"reported": None}
+
+
+def page_port():
+    """The port of the host's page: what the host reported last, else the usual one."""
+    return _page_port["reported"] or DEFAULT_PAGE_PORT
+
+
+def note_page_port(status_text):
+    found = re.search(r"\bpage on port ([0-9]{1,5})\b", status_text)
+    if found and 1 <= int(found[1]) <= 65535:
+        _page_port["reported"] = int(found[1])
 
 
 class CertificateChanged(Exception):
@@ -112,7 +127,8 @@ def api_request(port, fingerprint, token, path, method="GET"):
 def read_services():
     result = subprocess.run(
         ["/usr/bin/systemctl", "show", HOST, CONTROLLER,
-         "--property=Id", "--property=ActiveState", "--property=SubState"],
+         "--property=Id", "--property=ActiveState", "--property=SubState",
+         "--property=StatusText"],
         capture_output=True, text=True, timeout=5, check=True,
     )
     services = {}
@@ -120,6 +136,12 @@ def read_services():
         fields = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
         if "Id" in fields:
             services[fields["Id"]] = fields.get("ActiveState", "unknown")
+            if fields["Id"] == HOST:
+                note_page_port(fields.get("StatusText", ""))
+            # Stopped on purpose (Stop Host in the app, Quit on the host's page): the
+            # controller leaves it off until it is started again.
+            if fields["Id"] == HOST and services[HOST] == "inactive" and STOP_REQUEST.is_file():
+                services[HOST] = "stopped"
     return services
 
 
@@ -138,12 +160,34 @@ def run_service_action(action):
         raise ApiError(result.stderr.strip() or "Service operation failed")
 
 
+def start_action_for(services):
+    """What starts a host that is off; None when it runs or is on its way."""
+    if services.get(HOST) == "stopped":
+        return "restart"  # the controller leaves a host stopped on purpose off until it restarts
+    if services.get(CONTROLLER) in ("inactive", "failed"):
+        return "start"
+    return None
+
+
+def start_and_wait(seconds=60):
+    services = read_services()
+    action = start_action_for(services)
+    if action:
+        run_service_action(action)
+    deadline = time.monotonic() + seconds
+    while services.get(HOST) != "active":
+        if time.monotonic() > deadline:
+            raise ApiError(f"{APP_NAME} did not start")
+        time.sleep(0.5)
+        services = read_services()
+
+
 def presentation(services, session=None, error=""):
     host = services.get(HOST, "unknown")
     controller = services.get(CONTROLLER, "unknown")
     if "failed" in (host, controller):
         return "Failed", "stopped"
-    if host == "inactive" and controller == "inactive":
+    if host == "stopped" or (host == "inactive" and controller == "inactive"):
         return "Stopped", "stopped"
     if host != "active" or controller != "active":
         return "Starting / unavailable", "stopped"
@@ -196,6 +240,7 @@ def run_update():
 
 def poll_status(port, settings):
     services = read_services()
+    port = port or page_port()
     session, error = None, ""
     if services.get(HOST) == "active" and settings.get("token"):
         try:
@@ -348,10 +393,13 @@ class BackgroundRequests(RequestEpoch):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=47990, help="Local Web UI HTTPS port")
+    parser.add_argument("--port", type=int, default=None,
+                        help="Local Web UI HTTPS port (default: the one the host reports)")
     parser.add_argument("--no-notifications", action="store_true")
+    parser.add_argument("--open", action="store_true",
+                        help="Open the host's page, starting the host first if it is stopped")
     args = parser.parse_args(argv)
-    if not 1 <= args.port <= 65535:
+    if args.port is not None and not 1 <= args.port <= 65535:
         parser.error("port must be between 1 and 65535")
     if os.getuid() == 0 or os.geteuid() != os.getuid():
         print("Run the tray as an ordinary desktop user.", file=sys.stderr)
@@ -375,14 +423,28 @@ def main(argv=None):
     app.setApplicationName("Phase Desk Host Tray")
     app.setDesktopFileName("vibepollo-tray")
     app.setQuitOnLastWindowClosed(False)
+    # One tray per desktop, whatever port the host uses at the moment (--port: one for that port).
+    tray_id = args.port or DEFAULT_PAGE_PORT
+
+    def port():
+        return args.port or page_port()
+
     # QLockFile handles stale owners and concurrent desktop/manual launches.
     runtime = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.RuntimeLocation)
-    instance = QLockFile(str(Path(runtime) / f"vibepollo-tray-{args.port}.lock"))
+    instance = QLockFile(str(Path(runtime) / f"vibepollo-tray-{tray_id}.lock"))
     instance.setStaleLockTime(0)
     # Opening the tray from the launcher while it already runs (for example
     # with its icon hidden) asks the running tray to show its icon again.
-    server_name = f"phase-desk-host-tray-{os.getuid()}-{args.port}"
+    server_name = f"phase-desk-host-tray-{os.getuid()}-{tray_id}"
     if not instance.tryLock(0):
+        if args.open:
+            # Done here, not by the running tray: after an update that one is still the old one.
+            try:
+                start_and_wait()
+            except Exception as error:
+                QMessageBox.warning(None, APP_NAME, str(error))
+                return 1
+            return 0 if QDesktopServices.openUrl(QUrl(f"https://127.0.0.1:{port()}/")) else 1
         peer = QLocalSocket()
         peer.connectToServer(server_name)
         if peer.waitForConnected(2000):
@@ -397,7 +459,7 @@ def main(argv=None):
     show_server.listen(server_name)
 
     config_root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    store = Settings(config_root / "vibepollo-tray" / str(args.port))
+    store = Settings(config_root / "vibepollo-tray" / str(tray_id))
     try:
         settings = store.load()
     except OSError as error:
@@ -413,12 +475,10 @@ def main(argv=None):
     status = QAction(f"{APP_NAME}: checking…", menu)
     status.setEnabled(False)
     menu.addAction(status)
-    base_url = f"https://127.0.0.1:{args.port}"
-
     def open_ui(path="/"):
-        QDesktopServices.openUrl(QUrl(base_url + path))
+        QDesktopServices.openUrl(QUrl(f"https://127.0.0.1:{port()}{path}"))
 
-    menu.addAction(f"Open {APP_NAME}", lambda: open_ui())
+    menu.addAction(f"Open {APP_NAME}", lambda: open_host())
     menu.addAction("Pair a Client", lambda: open_ui("/v2/pair"))
     menu.addSeparator()
     close_action = menu.addAction("No Application Running")
@@ -452,6 +512,8 @@ def main(argv=None):
     submit = requests.submit
     last_state = None
     current_state = "stopped"
+    host_state = "unknown"
+    open_until = 0.0
 
     def icon_style():
         style = settings.get("icon_style")
@@ -502,6 +564,12 @@ def main(argv=None):
             save_settings()
         tray.show()
 
+    def open_host():
+        # The page opens once the host answers; a host someone stopped is started first.
+        nonlocal open_until
+        open_until = time.monotonic() + 120
+        submit("open", read_services)
+
     def accept_show_requests():
         while show_server.hasPendingConnections():
             peer = show_server.nextPendingConnection()
@@ -535,6 +603,9 @@ def main(argv=None):
         restart_action.setEnabled(False)
         stop_action.setEnabled(False)
         close_action.setEnabled(False)
+        # A controller that leaves a stopped host off starts it again when it restarts.
+        if action == "start" and host_state == "stopped":
+            action = "restart"
         submit("service", lambda: run_service_action(action))
 
     def update_now():
@@ -558,11 +629,11 @@ def main(argv=None):
         snapshot = dict(settings)
         epoch.advance()
         close_action.setEnabled(False)
-        submit("close", lambda: api_request(args.port, snapshot.get("fingerprint"),
+        submit("close", lambda: api_request(port(), snapshot.get("fingerprint"),
                                             snapshot["token"], "/api/apps/close", "POST"))
 
     def connect_token():
-        submit("certificate", lambda: certificate_fingerprint(args.port))
+        submit("certificate", lambda: certificate_fingerprint(port()))
 
     def forget_token():
         epoch.advance()
@@ -606,10 +677,10 @@ def main(argv=None):
             return
         # Validate before replacing a working token or trusting a new certificate.
         submit("connect", lambda: (fingerprint, token,
-                                    api_request(args.port, fingerprint, token, "/api/session/status")))
+                                    api_request(port(), fingerprint, token, "/api/session/status")))
 
     def completed(kind, result, error):
-        nonlocal last_state, offered_update
+        nonlocal last_state, offered_update, host_state, open_until
         accepted, result = requests.finish(kind, result)
         if not accepted:
             # finish() has retired this request. Admission defers the refresh
@@ -623,6 +694,8 @@ def main(argv=None):
                 for action in (start_action, restart_action, stop_action, close_action):
                     action.setEnabled(False)
             else:
+                if kind in ("open", "service"):
+                    open_until = 0.0
                 # Tokens never appear in exception messages or desktop notifications.
                 QMessageBox.warning(None, APP_NAME, str(error))
                 poll()
@@ -642,8 +715,20 @@ def main(argv=None):
             if not args.no_notifications and tray.isVisible():
                 tray.showMessage(APP_NAME, "Installing the update. The host restarts by itself when it's done.")
             poll()
+        elif kind == "open":
+            host_state = result.get(HOST, "unknown")
+            if host_state == "active":
+                open_until = 0.0
+                open_ui()
+            elif start_action_for(result):
+                service_action("start")
         elif kind == "poll":
             services, session, api_error, update = result
+            host_state = services.get(HOST, "unknown")
+            if open_until and host_state == "active":
+                if time.monotonic() < open_until:
+                    open_ui()
+                open_until = 0.0
             offered_update = update
             update_action.setText(f"Update to {update}" if update else "Update Now")
             update_action.setVisible(bool(update))
@@ -655,9 +740,9 @@ def main(argv=None):
             show(label, icon, detail)
             host_active = services.get(HOST) == "active"
             controller_state = services.get(CONTROLLER)
-            start_action.setEnabled(controller_state in ("inactive", "failed"))
-            restart_action.setEnabled(controller_state in ("active", "failed"))
-            stop_action.setEnabled(controller_state == "active")
+            start_action.setEnabled(host_state == "stopped" or controller_state in ("inactive", "failed"))
+            restart_action.setEnabled(host_state != "stopped" and controller_state in ("active", "failed"))
+            stop_action.setEnabled(host_state != "stopped" and controller_state == "active")
             can_close = bool(session and session.get("appRunning"))
             close_action.setEnabled(can_close and "close" not in busy)
             close_action.setText("Stop " + str(session.get("appName") or "Current Application")[:160]
@@ -685,7 +770,7 @@ def main(argv=None):
     start_action.triggered.connect(lambda: service_action("start"))
     restart_action.triggered.connect(lambda: service_action("restart"))
     stop_action.triggered.connect(lambda: service_action("stop"))
-    tray.activated.connect(lambda reason: open_ui() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
+    tray.activated.connect(lambda reason: open_host() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
     timer = QTimer()
     timer.timeout.connect(poll)
     timer.start(5000)
@@ -694,6 +779,8 @@ def main(argv=None):
     if not settings.get("icon_hidden"):
         tray.show()
     poll()
+    if args.open:
+        open_host()
     return app.exec()
 
 

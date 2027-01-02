@@ -263,6 +263,12 @@ namespace remote_display_topology {
              (state.normal_game && (!state.normal_release_pending || !state.normal_capture_references.empty()));
     });
   }
+  bool coordinator_t::other_normal_game_identity(const std::string &client_uuid) const {
+    std::lock_guard lock(mutex_);
+    return std::any_of(clients_.begin(), clients_.end(), [&](const auto &entry) {
+      return entry.second.normal_game && entry.first != client_uuid;
+    });
+  }
   std::vector<std::string> coordinator_t::managed_client_identity_ids() const {
     std::lock_guard lock(mutex_);
     std::vector<std::string> ids;
@@ -367,8 +373,29 @@ namespace remote_display_topology {
       }
     }
     if (!refresh_unverified_shared_geometry_locked()) return false;
+    return apply_composed_locked();
+  }
+
+  bool coordinator_t::apply_composed_locked() {
     std::vector<std::string> ignored;
+    // Phase Desk: with the last session on a display of its own gone, a Remote Monitor that another
+    // device keeps is an extra screen of this PC again, so the PC's own screens belong on. Whether
+    // they came back was up to the layout KDE happened to have stored.
+    if (callbacks_.saved_physical_screens && physical_baseline_.empty() &&
+        std::none_of(clients_.begin(), clients_.end(), [](const auto &entry) { return entry.second.normal_game; }) &&
+        std::any_of(clients_.begin(), clients_.end(), [](const auto &entry) { return entry.second.remote_monitor; })) {
+      if (auto screens = callbacks_.saved_physical_screens(); !screens.empty()) {
+        physical_baseline_ = std::move(screens);
+        if (callbacks_.apply_composed_topology(compose_locked(ignored))) return true;
+        physical_baseline_.clear();
+      }
+    }
     return callbacks_.apply_composed_topology(compose_locked(ignored));
+  }
+
+  void coordinator_t::leave_out_physical_screens() {
+    std::lock_guard lock(mutex_);
+    std::erase_if(physical_baseline_, [](const node_t &node) { return node.physical; });
   }
 
   bool coordinator_t::rollback_normal_game_identity(const std::string &client_uuid, const std::uint64_t token) {
@@ -563,7 +590,7 @@ namespace remote_display_topology {
         state.normal_game_token = token;
         return;
       }
-      if (!callbacks_.apply_composed_topology(compose_locked(ignored))) {
+      if (!apply_composed_locked()) {
         state.normal_game = true;
         state.normal_requested_mode = requested_mode;
         state.normal_game_token = token;
@@ -1092,6 +1119,17 @@ namespace remote_display_topology {
     };
 
     for (const auto &uuid : active_ids) emit(uuid);
+    // Phase Desk: beside a session on a display of its own (the PC's screens are off) another device's
+    // Remote Monitor is an extra one. Without a word about it the desktop made the new display its
+    // main one, and the taskbar moved away from the session.
+    if (std::none_of(nodes.begin(), nodes.end(), [](const node_t &node) { return node.physical || node.primary; })) {
+      for (const auto &uuid : active_ids) {
+        if (!clients_.at(uuid).normal_game) continue;
+        const auto own = std::find_if(nodes.begin(), nodes.end(), [&](const node_t &node) { return node.id == uuid; });
+        if (own != nodes.end()) own->primary = true;
+        break;
+      }
+    }
     return nodes;
   }
 

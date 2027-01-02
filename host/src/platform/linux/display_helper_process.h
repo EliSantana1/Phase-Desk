@@ -70,9 +70,18 @@ namespace platf::linux_private_display::helper_process {
     while (!reply.done) g_main_context_iteration(context, TRUE);
     g_source_destroy(timer);
     g_source_unref(timer);
+    // Phase Desk: after a timeout the cancelled reads and the wait for the helper still have to
+    // report here. They hold this context (and its descriptor) until they have, and nobody runs it
+    // afterwards: each timeout left one descriptor open for good. Each of them also holds the
+    // cancellable, so they are done when only this function's own reference is left. Without a
+    // timeout that is the case at once.
+    const auto drain_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+    while (g_atomic_int_get(&G_OBJECT(reply.cancel)->ref_count) > 1 && std::chrono::steady_clock::now() < drain_until) {
+      if (!g_main_context_iteration(context, FALSE)) g_usleep(1000);
+    }
+    g_object_unref(reply.cancel);
     g_main_context_pop_thread_default(context);
     g_main_context_unref(context);
-    g_object_unref(reply.cancel);
     return std::move(reply.result);
   }
 }  // namespace platf::linux_private_display::helper_process

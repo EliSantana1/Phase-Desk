@@ -73,6 +73,7 @@ namespace proc {
     std::string client_uuid;
     std::uint64_t normal_vdd_identity_token {0};
     std::chrono::steady_clock::time_point launch_started_at {};
+    bool virtual_display {false};  ///< The session's picture is a display made for it, not the PC's own screen.
   };
 
 #ifdef _WIN32
@@ -141,6 +142,8 @@ namespace proc {
 
     // Return a snapshot copy to avoid concurrent access races
     active_session_guard_t active_session_guard() const;
+    // Phase Desk: what the running session shows, so that a later Resume opens the same.
+    void note_session_display(bool virtual_display);
     std::vector<ctx_t> get_apps() const;
     std::string get_app_image(int app_id);
     std::optional<ctx_t> resolve_app(const std::string &appid, const std::string &appuuid = "") const;
@@ -213,6 +216,7 @@ namespace proc {
     std::chrono::steady_clock::time_point _app_launch_time;
     std::string _active_client_uuid;
     std::uint64_t _active_client_vdd_identity_token {0};
+    bool _session_display_virtual {false};
 
     mutable std::mutex _apps_mutex;
 

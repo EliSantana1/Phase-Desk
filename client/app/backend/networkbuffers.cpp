@@ -513,7 +513,7 @@ void NetworkBuffers::apply()
                             .arg(recommendedMb());
         }
         else if (exitCode == 126) {
-            m_Message = tr("Authorization was cancelled.");
+            m_Message = tr("Authorization was canceled.");
         }
         else if (exitCode == 127) {
             m_Message = tr("No password prompt is available here. Run the command below in a terminal instead.");
@@ -549,7 +549,7 @@ void NetworkBuffers::finishApply(bool started, bool cancelled, unsigned long exi
         m_Message = tr("Receive buffers raised. The adapter restarted; reconnect any running stream.");
     }
     else if (cancelled) {
-        m_Message = tr("Authorization was cancelled.");
+        m_Message = tr("Authorization was canceled.");
     }
     else {
         m_Message = tr("The change failed (exit code %1). Run the command below instead.").arg(exitCode);

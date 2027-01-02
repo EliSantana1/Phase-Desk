@@ -464,7 +464,8 @@ void SessionWindows::onLine(QLocalSocket* socket, const QByteArray& line)
                 // The window closes after this; its card shows why, with what can be done.
                 it->reported = true;
                 const bool confirm = o.value(QStringLiteral("confirm")).toBool();
-                setProblem(it.key(), confirm ? QStringLiteral("confirm") : QStringLiteral("error"),
+                setProblem(it.key(), confirm ? QStringLiteral("confirm")
+                                             : it->connected ? QStringLiteral("lost") : QStringLiteral("error"),
                            o.value(QStringLiteral("text")).toString());
                 m_Problems[it.key()].appName = it->appName;
                 m_Problems[it.key()].vdMode = it->vdMode;

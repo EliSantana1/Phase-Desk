@@ -197,6 +197,8 @@ public:
      * find what to resume.
      */
     Q_INVOKABLE QVariantMap runningAppFor(int computerIndex) const;
+    /** The size of a Virtual Display on this computer when Settings, its profile or its session menu fix one; empty = this screen's. */
+    Q_INVOKABLE QSize fixedDisplaySize(int computerIndex) const;
 
     /// "2 h ago", "yesterday", "3 days ago" — the wording the host used to send with its own
     /// last-session reply, kept identical now that the client works it out for itself.

@@ -19,8 +19,11 @@ std::vector<std::string> Mouse::get_nodes() const {
   return nodes;
 }
 
-constexpr int ABS_MAX_WIDTH = 19200;
-constexpr int ABS_MAX_HEIGHT = 12000;
+// Phase Desk: ten times upstream's range (resolution likewise, so the device's size in mm is the
+// same). On a wide desktop one step was several pixels: with the isolated Virtual Display layout
+// (64000 pixels across) the pointer stood up to 7 pixels beside the mouse.
+constexpr int ABS_MAX_WIDTH = 192000;
+constexpr int ABS_MAX_HEIGHT = 120000;
 
 static Result<libevdev_uinput_ptr> create_mouse(const DeviceDefinition &device) {
   libevdev *dev = libevdev_new();
@@ -94,7 +97,7 @@ static Result<libevdev_uinput_ptr> create_mouse_abs(const DeviceDefinition &devi
   libevdev_enable_event_code(dev, EV_MSC, MSC_SCAN, nullptr);
 
   struct input_absinfo absinfo {
-    .value = 0, .minimum = 0, .maximum = 0, .fuzz = 1, .flat = 0, .resolution = 28
+    .value = 0, .minimum = 0, .maximum = 0, .fuzz = 1, .flat = 0, .resolution = 280
   };
   libevdev_enable_event_type(dev, EV_ABS);
 
@@ -186,21 +189,35 @@ static libevdev_uinput *active_mouse_device(MouseState *state) {
   return state->mouse_rel.get();
 }
 
+static void write_button(libevdev_uinput *mouse, Mouse::MOUSE_BUTTON button, int value) {
+  auto [btn_type, scan_code] = btn_to_uinput(button);
+  libevdev_uinput_write_event(mouse, EV_MSC, MSC_SCAN, scan_code);
+  libevdev_uinput_write_event(mouse, EV_KEY, btn_type, value);
+  libevdev_uinput_write_event(mouse, EV_SYN, SYN_REPORT, 0);
+}
+
 void Mouse::press(Mouse::MOUSE_BUTTON button) {
   if (auto mouse = active_mouse_device(_state.get())) {
-    auto [btn_type, scan_code] = btn_to_uinput(button);
-    libevdev_uinput_write_event(mouse, EV_MSC, MSC_SCAN, scan_code);
-    libevdev_uinput_write_event(mouse, EV_KEY, btn_type, 1);
-    libevdev_uinput_write_event(mouse, EV_SYN, SYN_REPORT, 0);
+    write_button(mouse, button, 1);
+    _state->held.pressed(button, mouse == _state->mouse_abs.get());
   }
 }
 
 void Mouse::release(Mouse::MOUSE_BUTTON button) {
-  if (auto mouse = active_mouse_device(_state.get())) {
-    auto [btn_type, scan_code] = btn_to_uinput(button);
-    libevdev_uinput_write_event(mouse, EV_MSC, MSC_SCAN, scan_code);
-    libevdev_uinput_write_event(mouse, EV_KEY, btn_type, 0);
-    libevdev_uinput_write_event(mouse, EV_SYN, SYN_REPORT, 0);
+  // A button is released on the device that pressed it, whichever device moved since.
+  // Released on the other one, it would stay held on the first for good (mouse_buttons.hpp).
+  const auto where = _state->held.released(button);
+  if (where.rel && _state->mouse_rel) {
+    write_button(_state->mouse_rel.get(), button, 0);
+  }
+  if (where.abs && _state->mouse_abs) {
+    write_button(_state->mouse_abs.get(), button, 0);
+  }
+  if (!where.rel && !where.abs) {
+    // Held on neither device: as before, to the device that moved last.
+    if (auto mouse = active_mouse_device(_state.get())) {
+      write_button(mouse, button, 0);
+    }
   }
 }
 

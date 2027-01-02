@@ -86,6 +86,7 @@
 #include "backend/computermanager.h"
 #include "backend/systemproperties.h"
 #include "streaming/session.h"
+#include "streaming/wayland/pdgone.h"
 #include "settings/streamingpreferences.h"
 #include "settings/shortcutmanager.h"
 #include "settings/theme.h"
@@ -834,6 +835,16 @@ int main(int argc, char *argv[])
     SDL_SetHint(SDL_HINT_VIDEO_X11_FORCE_EGL, "1");
     qputenv("QT_XCB_GL_INTEGRATION", "xcb_egl");
 
+#ifdef Q_OS_LINUX
+    // Nvidia over X11 is the exception: with today's drivers Qt's window stays black there
+    // with EGL, in OpenGL ES as well (the bug above), and GLX shows it. The mix is no problem:
+    // video is drawn with VDPAU or Vulkan on these computers.
+    if (WMUtils::isRunningNvidiaProprietaryDriverX11() &&
+            (!WMUtils::isRunningWayland() || qgetenv("QT_QPA_PLATFORM").startsWith("xcb"))) {
+        qputenv("QT_XCB_GL_INTEGRATION", "xcb_glx");
+    }
+#endif
+
 #ifdef Q_OS_WIN32
     // Let us see the true VBlank rather than DWM's approximation. We do this here
     // because this API must be called before the first swapchain (which Qt will
@@ -1366,6 +1377,9 @@ int main(int argc, char *argv[])
     case GlobalCommandLineParser::StreamRequested:
         {
             initialView = "qrc:/gui/CliStartStreamSegue.qml";
+            // A process of its own for one session: it must not outlive its desktop.
+            if (QGuiApplication::platformName().startsWith(QLatin1String("wayland")))
+                PdGone::watch(8);
             StreamingPreferences* preferences = StreamingPreferences::get();
             StreamCommandLineParser streamParser;
             // Validated against a throwaway copy, never the global object. The options

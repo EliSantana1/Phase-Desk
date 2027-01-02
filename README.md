@@ -153,8 +153,8 @@ curl -L -o /tmp/Phase-Desk-Host.pkg.tar.zst https://github.com/EliSantana1/Phase
 
 ## Getting Started
 
-1. **On the computer you want to reach**, open Phase Desk Host (on Windows from the Start menu, on
-   Linux at `https://localhost:47990` in a browser) and create its login.
+1. **On the computer you want to reach**, open Phase Desk Host (from the Start menu on Windows, from
+   the application menu on Linux) and create its login.
 2. **On the computer you connect from**, open Phase Desk. The host shows up under **Computers**:
    select it.
 3. Type the PIN that Phase Desk shows into Phase Desk Host's page.

@@ -440,10 +440,14 @@ namespace va {
         blank = egl::create_blank(img);
         source_texture = blank->tex[0];
       } else if (descriptor.sequence > sequence) {
-        sequence = descriptor.sequence;
-
         // The frame's buffer is attached once and found again on later frames.
-        source_texture = sources.acquire(display.get(), descriptor.sd).value_or(0);
+        const auto texture = sources.acquire(display.get(), descriptor.sd);
+        if (!texture) {
+          return -1;
+        }
+        source_texture = *texture;
+        // Only now: a frame that could not be read is tried again, not taken for shown.
+        sequence = descriptor.sequence;
       }
 
       if (!source_texture) {

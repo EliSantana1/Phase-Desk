@@ -37,6 +37,7 @@
 #include "shutdown_signal.h"
 #include "system_tray.h"
 #include "update.h"
+#include "lan_hosts.h"
 #include "upnp.h"
 #include "version_compare.h"
 #include "uuid.h"
@@ -1187,6 +1188,12 @@ int main(int argc, char *argv[]) {
   std::unique_ptr<platf::deinit_t> upnp_unmap;
   auto sync_upnp = std::async(std::launch::async, [&upnp_unmap]() {
     upnp_unmap = upnp::start();
+  });
+
+  // Phase Desk: watch for the other hosts at home, for paired apps (watches only, announces nothing).
+  std::unique_ptr<platf::deinit_t> home_hosts;
+  auto sync_home_hosts = std::async(std::launch::async, [&home_hosts]() {
+    home_hosts = lan_hosts::start();
   });
 
   // FIXME: Temporary workaround: Simple-Web_server needs to be updated or replaced

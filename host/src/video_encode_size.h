@@ -28,8 +28,10 @@ namespace video {
    *   the requested shape that holds it; the bars are part of the picture. Shrinking the
    *   requested shape until it fit the display squeezed the desktop instead: a 1920x1080 laptop
    *   asked for 2304x1536 by a 3:2 tablet was encoded at 1620x1080, visibly blurry (28/11/2026).
-   * - Otherwise (larger in one direction, smaller in the other) the requested shape shrinks
-   *   until it fits the display.
+   * - Otherwise (larger in one direction, smaller in the other) it is encoded as asked too: the
+   *   display is made smaller to fit, never larger, and the bars fill the rest. Shrinking the
+   *   frame as well cost sharpness: a screen in portrait (1080x1920) asked for 1920x1080 was
+   *   encoded at 1080x606, a 3:2 tablet (2304x1536) asked for 2560x1440 at 2304x1296.
    * Sizes are even, as 4:2:0 encoders require.
    */
   inline encode_size_t fit_encode_size_to_display(int requested_width, int requested_height, int display_width, int display_height) {
@@ -51,12 +53,9 @@ namespace video {
         height = dh;
         width = std::min(rw, (dh * rw + rh - 1) / rh);
       }
-    } else if (dw * rh <= dh * rw) {
-      width = dw;
-      height = rh * dw / rw;
     } else {
-      height = dh;
-      width = rw * dh / rh;
+      width = rw;
+      height = rh;
     }
     width &= ~std::int64_t {1};
     height &= ~std::int64_t {1};

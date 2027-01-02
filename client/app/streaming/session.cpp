@@ -1,3 +1,4 @@
+#include <QSet>
 #include <QSettings>
 #include <QNetworkInterface>
 #include <QSysInfo>
@@ -248,6 +249,22 @@ void Session::handleConnectionTerminated(int errorCode)
 
     default:
         m_UnexpectedTermination = true;
+
+        // The network went away during the session: a code says nothing to anybody then. (-1: the
+        // host is gone without a reason; the others: reset, timed out, no way there.)
+        if (m_FirstFrameSeen.loadAcquire() != 0) {
+            static const QSet<int> lost { -1, 101, 103, 104, 110, 113, 10051, 10053, 10054, 10060, 10065 };
+            if (lost.contains(errorCode)) {
+                QString name;
+                {
+                    QReadLocker lock(&m_Computer->lock);
+                    name = m_Computer->name;
+                }
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Connection lost: %d", errorCode);
+                emit displayLaunchError(tr("The connection to %1 was lost.").arg(name));
+                break;
+            }
+        }
 
         // We'll assume large errors are hex values
         bool hexError = errorCode < -1000 || errorCode > 1000;
@@ -949,7 +966,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
     // The scaling asked of the display the host makes for this session (its virtual display or
     // its Remote Monitor), worked out here on the UI thread from the screen the session opens on
     // (where the session window goes).
-    if (usesHostMadeDisplay()) {
+    if (mayGetHostMadeDisplay()) {
         // The system's scaling for the screen this window is on, as its display settings show
         // it (the window's own scale: on Wayland the screen's is rounded up to a whole number).
         const int screenPercent = StreamingPreferences::windowScalePercent(qtWindow);
@@ -1310,6 +1327,13 @@ bool Session::initialize(QQuickWindow* qtWindow)
         // streaming window in the compatible borderless mode.
         m_FullScreenFlag = SDL_WINDOW_FULLSCREEN_DESKTOP;
     }
+    else if (SDL_GetCurrentVideoDriver() != nullptr && SDL_strcmp(SDL_GetCurrentVideoDriver(), "wayland") == 0 &&
+             !WMUtils::isGpuSlow()) {
+        // Phase Desk: Wayland has no full screen of its own mode; SDL plays one by having the desktop
+        // stretch the window. Where the scaling does not divide evenly (2880 x 1800 at 175 %) that was
+        // one pixel over the whole width, enough to blur every letter of the host's desktop.
+        m_FullScreenFlag = SDL_WINDOW_FULLSCREEN_DESKTOP;
+    }
     else {
         switch (m_PresentationSettings.effectiveWindowMode)
         {
@@ -1481,8 +1505,16 @@ void Session::refreshHostCapabilities()
 
     qInfo() << "Capability gate: refreshing host serverinfo before launch";
 
+    // The launch goes to the active address and nowhere else, so that is the one to ask: another
+    // network's address that does not answer only made the start wait for its timeout.
+    NvAddress active;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        active = m_Computer->activeAddress;
+    }
+
     QNetworkAccessManager nam;
-    for (auto& address : m_Computer->uniqueAddresses()) {
+    for (auto& address : active.isNull() ? m_Computer->uniqueAddresses() : QVector<NvAddress>{active}) {
         if (address.isNull()) {
             continue;
         }
@@ -1490,7 +1522,8 @@ void Session::refreshHostCapabilities()
         // Mirror PcMonitorThread::tryPollComputer: pass 0 for httpsPort so
         // NvHTTP rediscovers it from the HTTP response. Using a cached value
         // here would risk failing if the port has changed.
-        NvHTTP http(address, 0, m_Computer->serverCert, !m_Computer->isNvidiaServerSoftware, &nam);
+        NvHTTP http(address, 0, m_Computer->serverCert, !m_Computer->isNvidiaServerSoftware, &nam,
+                    NvComputer::isCaTrustedServerId(m_Computer->serverId));
 
         QString serverInfo;
         try {
@@ -1502,7 +1535,12 @@ void Session::refreshHostCapabilities()
 
         try {
             NvComputer freshState(http, serverInfo);
-            if (freshState.uuid != m_Computer->uuid) {
+            // Phase Desk: the answer names the computer by its old unique id only, never by our
+            // uuid. Compared with that, every session start since 0.1.7 threw the answer away and
+            // waited for the other addresses too. The certificate saved at pairing has already
+            // proven who answered; only a computer not moved to server ids yet is told by the old id.
+            freshState.serverId = m_Computer->serverId;
+            if (m_Computer->serverId.isEmpty() && freshState.legacyUniqueId != m_Computer->uuid) {
                 qWarning() << "Capability gate: UUID mismatch from"
                            << address.toString() << "— ignoring response";
                 continue;
@@ -1884,11 +1922,16 @@ private:
         const bool quitHostApp = m_Session->m_HostAppOnEnd >= 0
                 ? m_Session->m_HostAppOnEnd == 1
                 : m_Session->m_Preferences->quitAppAfter;
-        // Never for a host control: the app running there belongs to the session beside it.
+        // Never for a host control: the app running there belongs to the session beside it. The one
+        // exception is the session another device opened ("running game"): this window shows that
+        // very session, so End Session, asked for here, ends it. A closed window only leaves it.
+        const HostControl control = hostControlKind(m_Session->m_App.id, m_Session->m_App.uuid, m_Session->m_App.name);
+        const bool belongsBeside = hostControlRunsBeside(control) &&
+                !(control == HostControl::RunningGame && m_Session->m_HostAppOnEnd == 1);
         bool shouldQuit =
                 !m_Session->m_UnexpectedTermination &&
                 quitHostApp &&
-                hostControlKind(m_Session->m_App.id, m_Session->m_App.uuid, m_Session->m_App.name) == HostControl::None;
+                !belongsBeside;
 
         // ⚠️ There are two senders of /cancel: this one, and the UI's PendingQuitTask
         // behind the "Are you sure you want to quit X?" dialog. They are indistinguishable
@@ -2494,23 +2537,57 @@ bool Session::startConnectionAsync()
 
     try {
         NvHTTP http(m_Computer.data());
-        http.startApp(resuming ? "resume" : "launch",
-                      m_Computer->isNvidiaServerSoftware,
-                      m_App.id, &m_StreamConfig,
-                      enableGameOptimizations,
-                      m_Preferences->playAudioOnHost,
-                      m_InputHandler->getAttachedGamepadMask(),
-                      !m_Preferences->multiController,
-                      m_PresentationSettings.enableVrr,
-                      rtspSessionUrl,
-                      m_HostVirtualDisplay,
-                      (m_PdVirtualDisplay < 0 ? QString()
-                          : QStringLiteral("&virtualDisplay=%1").arg(m_PdVirtualDisplay))
-                      + ((usesHostMadeDisplay() && m_PdDisplayScale > 0)
-                             ? QStringLiteral("&displayScale=%1").arg(m_PdDisplayScale) : QString())
-                      // Phase Desk hosts then say when an app takes over the pointer
-                      // (automatic capture); other hosts ignore it.
-                      + (m_Computer->isNvidiaServerSoftware ? QString() : QStringLiteral("&pointerState=1")));
+        const auto start = [&](const bool resume) {
+            http.startApp(resume ? "resume" : "launch",
+                          m_Computer->isNvidiaServerSoftware,
+                          m_App.id, &m_StreamConfig,
+                          enableGameOptimizations,
+                          m_Preferences->playAudioOnHost,
+                          m_InputHandler->getAttachedGamepadMask(),
+                          !m_Preferences->multiController,
+                          m_PresentationSettings.enableVrr,
+                          rtspSessionUrl,
+                          m_HostVirtualDisplay,
+                          (m_PdVirtualDisplay < 0 ? QString()
+                              : QStringLiteral("&virtualDisplay=%1").arg(m_PdVirtualDisplay))
+                          + ((mayGetHostMadeDisplay() && m_PdDisplayScale > 0)
+                                 ? QStringLiteral("&displayScale=%1").arg(m_PdDisplayScale) : QString())
+                          // Phase Desk hosts then say when an app takes over the pointer
+                          // (automatic capture); other hosts ignore it.
+                          + (m_Computer->isNvidiaServerSoftware ? QString() : QStringLiteral("&pointerState=1")));
+        };
+        try {
+            start(resuming);
+        } catch (const GfeHttpResponseException& e) {
+            // What the list knows is up to 3 seconds old: the session may have ended in the
+            // meantime (on another device, or by the idle timeout). Then a new one is started, the
+            // same kind: also after a click on Resume, which said only that there was nothing left.
+            const QString reason = QString::fromUtf8(e.getStatusMessage());
+            if (resuming && reason.startsWith(QLatin1String("No running app to resume"))) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Nothing to resume any more: starting a new session");
+                start(false);
+            }
+            // The saved list of apps can be older than the computer's: Desktop has another number
+            // there after its host was set up again. Then the computer's own list decides, once.
+            else if (e.getStatusCode() == 404 && !m_App.name.isEmpty()) {
+                int id = 0;
+                const QVector<NvApp> apps = http.getAppList();
+                for (const NvApp& app : apps) {
+                    if (!m_App.uuid.isEmpty() && app.uuid == m_App.uuid) {
+                        id = app.id;
+                        break;
+                    }
+                    if (id == 0 && app.name == m_App.name) id = app.id;
+                }
+                if (id == 0 || (id == m_App.id && !reason.startsWith(QLatin1String("Cannot find requested app")))) throw;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "The app was not found as %d: starting it as %d", m_App.id, id);
+                m_App.id = id;
+                start(resuming);
+            }
+            else {
+                throw;
+            }
+        }
     } catch (const GfeHttpResponseException& e) {
         // ⚠️ 410 is not an error. Apollo's convention, kept by Vibeshine and Vibepollo 2.0: a
         // host control that finishes without a stream (Terminate, Disconnect Monitor/Input)
@@ -2523,7 +2600,15 @@ bool Session::startConnectionAsync()
             emit launchNotice(message, message.contains(QLatin1String("again within"), Qt::CaseInsensitive));
             return false;
         }
-        emit displayLaunchError(tr("Host returned error: %1").arg(e.toQString()));
+        const QString said = QString::fromUtf8(e.getStatusMessage()).trimmed();
+        QString name;
+        {
+            QReadLocker lock(&m_Computer->lock);
+            name = m_Computer->name;
+        }
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "The host refused the session: %s", qPrintable(e.toQString()));
+        emit displayLaunchError(said.isEmpty() ? tr("%1 refused the session (error %2)").arg(name).arg(e.getStatusCode())
+                                               : tr("%1 says: %2").arg(name, said));
         return false;
     } catch (const QtNetworkReplyException& e) {
         emit displayLaunchError(e.toQString());
@@ -2535,7 +2620,8 @@ bool Session::startConnectionAsync()
     // computer, so its virtual display does not keep the computer's own screen off. A host
     // control (Remote Monitor, Remote Input) runs beside a session that is not this window's:
     // it says "control", and nothing is ended for it.
-    reportStage(hostControl ? QStringLiteral("control") : QStringLiteral("answered"));
+    reportStage(hostControlRunsBeside(hostControlKind(m_App.id, m_App.uuid, m_App.name))
+                    ? QStringLiteral("control") : QStringLiteral("answered"));
 
     QByteArray hostnameStr = m_Computer->activeAddress.address().toUtf8();
     QByteArray siAppVersion = m_Computer->appVersion.toUtf8();

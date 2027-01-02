@@ -15,16 +15,16 @@ linux = root / "src/platform/linux"
 source = (linux / "private_display.cpp").read_text()
 
 # Session start: the apply transaction itself never turns another output off.
-start = source.index("std::vector<std::string> retire_arguments;")
-end = source.index("// A newly enabled output can expose its requested HDR bit", start)
+start = source.index("\n    std::vector<std::string> retirement_arguments;")
+end = source.index('"private display topology retirement"', start)
 apply = source[start:end]
 assert not re.search(r'\barguments\.push_back\([^;]*"disable"\)', apply), \
-    "the session-start transaction turns an output off; it must go in retire_arguments"
+    "the session-start transaction turns an output off; it must go in retirement_arguments"
 assert not re.search(r'\barguments\.push_back\([^;]*"position\.0,0"\)', apply), \
     "an exclusive private output must not take 0,0 before the outputs there are retired"
 primary = apply.index('"apply", diagnostic_policy::configuration_e::primary')
-lit = apply.index("enabled(*output);", primary)
-retire = apply.index('execute_configuration(retire_arguments, "retire replaced outputs")', lit)
+lit = apply.index("enabled(*output) &&", primary)
+retire = apply.index("execute_configuration(retirement_arguments", lit)
 assert primary < lit < retire, "outputs must be retired only after the private output is lit"
 
 # Restore: a guard output is lit and verified before anything is turned off.

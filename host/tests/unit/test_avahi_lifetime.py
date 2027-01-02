@@ -2,8 +2,9 @@
 from pathlib import Path
 import argparse, subprocess,tempfile
 p=argparse.ArgumentParser();p.add_argument('--repo',type=Path,default=Path(__file__).resolve().parents[2]);p.add_argument('--compiler',default='clang++');a=p.parse_args()
-s=(a.repo/'src/platform/linux/publish.cpp').read_text();start=s.index('  class deinit_t: public ::platf::deinit_t {');body=s[start:s.index('\n}  // namespace platf::publish',start)]
+s=(a.repo/'src/platform/linux/publish.cpp').read_text();start=s.index('  std::atomic<bool> announce_stopping {false};');body=s[start:s.index('\n  // ---- Phase Desk: watching for other hosts',start)]
 program=r'''
+#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <condition_variable>
@@ -22,7 +23,7 @@ std::condition_variable condition;
 bool loop_started=false,loop_can_return=false,client_freed=false;
 std::vector<std::string> events;
 namespace avahi{
- struct Client{};struct EntryGroup{};struct SimplePoll{};enum ClientFlags{none=0};
+ struct Client{};struct EntryGroup{};struct SimplePoll{};enum ClientFlags{CLIENT_NO_FAIL=2};
  int init_client(){return 0;}
  SimplePoll *simple_poll_new(){return new SimplePoll;}
  SimplePoll *simple_poll_get(SimplePoll *p){return p;}

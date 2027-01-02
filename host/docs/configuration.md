@@ -5486,6 +5486,10 @@ Sets the RTX HDR peak-brightness control.
 
 Shows the compatibility options (library integrations, remote input, controllers, frame limiters and overlays) in the web UI and to clients. Off by default.
 
+### pd_list_hosts
+
+Tells paired devices about the other hosts on the home network, so a device that reaches this host over a VPN can find and pair them too. On by default.
+
 ### pd_session_idle_timeout
 
 Ends a session after this many minutes without input from the client. Set `0` to never end it. Clients allowed to change host settings can set it too.

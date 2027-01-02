@@ -37,6 +37,12 @@ constexpr int CONTROL_PORT = 47999;
 struct sockaddr {};
 namespace platf {
   std::string from_sockaddr(const sockaddr *) { return "fixture"; }
+  namespace linux_display {
+    struct backend_t {
+      void schedule_revert(std::chrono::milliseconds, const char *) {}
+    };
+    backend_t &backend() { static backend_t instance; return instance; }
+  }
 }
 #include "rtsp_launch_registry.h"
 #include "rtsp_pending_policy.cpp"
@@ -298,7 +304,7 @@ namespace stream {
       unsigned enet_recv_baseline = 0;
       uint32_t connect_data = 0;
       std::string expected_peer_address;
-      std::optional<time_point> app_exit_deadline;
+      std::optional<time_point> termination_deadline;
       std::uint32_t seq = 41;
       std::vector<std::uint8_t> outgoing_iv = std::vector<std::uint8_t>(16, 0);
       struct {
@@ -370,6 +376,7 @@ namespace stream {
     void mark_client_disconnected(stream::session_t &session) { session.client_disconnected = true; }
     void join(stream::session_t &session) {
       drain_once(&session.broadcast_ref->control_server);
+      drain_once(&session.broadcast_ref->control_server, time_point {} + 1s);
       require(session.controlEnd.raised, "join must observe control completion");
       const bool rtsp_pending = rtsp_stream::has_pending_launch_or_startup();
       const bool webrtc_active = false;
@@ -580,7 +587,9 @@ struct fixture_t {
     after_state_publish = {};
     during_input_reset = {};
   }
-  void drain() { stream::drain_once(&server); }
+  // A graceful end keeps servicing ENet for a moment, so that the word about it arrives
+  // before the connection goes: the second pass is after that moment.
+  void drain() { stream::drain_once(&server); stream::drain_once(&server, time_point {} + 1s); }
   void completed(bool graceful) {
     require(session.shutdown_event->raised, "media shutdown must be requested");
     require(input_resets > 0, "input must be released even when teardown is graceful");

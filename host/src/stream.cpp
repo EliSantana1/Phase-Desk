@@ -657,6 +657,7 @@ namespace stream {
   struct session_t {
     std::shared_ptr<void> display_power_guard;
     std::shared_ptr<void> audio_context_guard;
+    std::shared_ptr<void> layout_watch;  ///< Linux: where the screens are, kept current for the pointer.
     std::shared_ptr<void> normal_display_capture;
     std::optional<display_target::descriptor_t> exact_monitor_target;
     std::shared_ptr<void> exact_target_hold;
@@ -771,7 +772,7 @@ namespace stream {
 
       net::peer_t peer;
       std::uint32_t seq;
-      std::optional<std::chrono::steady_clock::time_point> app_exit_deadline;
+      std::optional<std::chrono::steady_clock::time_point> termination_deadline;
 
       platf::feedback_queue_t feedback_queue;
       std::array<haptics_gain_t, platf::MAX_GAMEPADS> haptics_gains;
@@ -2179,7 +2180,7 @@ namespace stream {
     auto shutdown_event = mail::man->event<bool>(mail::shutdown);
     auto broadcast_shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
     constexpr auto pending_peer_termination_grace = std::chrono::seconds(1);
-    constexpr auto app_exit_termination_grace = std::chrono::seconds(1);
+    constexpr auto termination_grace = std::chrono::seconds(1);
     std::optional<std::chrono::steady_clock::time_point> process_terminated_since;
 
     // Reuse the normal graceful termination packet when an ended game must be
@@ -2250,13 +2251,18 @@ namespace stream {
             session::stop_for_app_exit(*session);
           }
 
+          // The capture's own shutdown can stop the session before the video thread records
+          // the encoder failure, so read the failure where video raised it.
+          const bool encoder_failed = session->encoder_start_failed.load(std::memory_order_acquire) ||
+                                      (session->encoder_start_failed_event && session->encoder_start_failed_event->peek());
           if (session->control.peer && !session->client_disconnected.load(std::memory_order_acquire) &&
               session->state.load(std::memory_order_acquire) == session::state_e::STOPPING &&
-              session->stop_reason.load(std::memory_order_relaxed) == stop_reason_e::app_exited) {
-            auto &deadline = session->control.app_exit_deadline;
+              (session->stop_reason.load(std::memory_order_relaxed) == stop_reason_e::app_exited ||
+               (session->stop_reason.load(std::memory_order_relaxed) == stop_reason_e::graceful && !encoder_failed))) {
+            auto &deadline = session->control.termination_deadline;
             if (!deadline && send_termination(session)) {
               server->flush();
-              deadline = now + app_exit_termination_grace;
+              deadline = now + termination_grace;
             }
             // Moonlight normally disconnects after reading the termination. Keep
             // servicing ENet so a transport disconnect cannot overtake the packet.
@@ -2276,8 +2282,8 @@ namespace stream {
               if (control_received == 0) {
                 BOOST_LOG(error) << "The control stream peer never connected and no UDP datagrams reached the control socket (port "sv
                                  << net::map_port(CONTROL_PORT) << ") during this session. "sv
-                                 << "Inbound UDP is most likely being blocked before it reaches Sunshine. "sv
-                                 << "Check Windows Firewall, VPN clients with kill switches or LAN blocking "sv
+                                 << "Inbound UDP is most likely being blocked before it reaches this host. "sv
+                                 << "Check this computer's firewall, VPN clients with kill switches or LAN blocking "sv
                                  << "(e.g. NordVPN, Private Internet Access - these filter traffic even while disconnected), "sv
                                  << "and router/NAT port forwarding."sv;
               } else {
@@ -2297,13 +2303,12 @@ namespace stream {
               // The control owner alone touches the peer and encryption state.
               // disconnect_now discards queued application packets before its
               // own flush, so attempt the termination send first.
-              // The capture's own shutdown can stop the session before the video thread records
-              // the encoder failure, so read the failure where video raised it.
-              if (session->encoder_start_failed.load(std::memory_order_acquire) ||
-                  (session->encoder_start_failed_event && session->encoder_start_failed_event->peek())) {
+              if (encoder_failed) {
                 send_termination(session, encoder_failed_reason);
                 server->flush();
-              } else if (session->stop_reason.load(std::memory_order_relaxed) == stop_reason_e::graceful) {
+              } else if (session->stop_reason.load(std::memory_order_relaxed) == stop_reason_e::graceful &&
+                         !session->control.termination_deadline) {
+                // Not said yet (see above); the connection may be too far gone for it, but try.
                 send_termination(session);
                 server->flush();
               }
@@ -2400,7 +2405,7 @@ namespace stream {
       auto session = *pos;
 
       // A game exit already in flight has its reliable termination queued.
-      if (!session->control.app_exit_deadline) {
+      if (!session->control.termination_deadline) {
         send_termination(session);
       }
 
@@ -3856,8 +3861,8 @@ namespace stream {
     const auto received = recv_counter.load(std::memory_order_relaxed) - recv_baseline;
     if (received == 0) {
       BOOST_LOG(error) << "No UDP datagrams reached the "sv << type_str << " socket while waiting for the client's ping. "sv
-                       << "Inbound UDP is most likely being blocked before it reaches Sunshine. "sv
-                       << "Check Windows Firewall, VPN clients with kill switches or LAN blocking "sv
+                       << "Inbound UDP is most likely being blocked before it reaches this host. "sv
+                       << "Check this computer's firewall, VPN clients with kill switches or LAN blocking "sv
                        << "(e.g. NordVPN, Private Internet Access - these filter traffic even while disconnected), "sv
                        << "and router/NAT port forwarding."sv;
     } else {
@@ -4536,6 +4541,16 @@ namespace stream {
       session.display_power_guard.reset();
       BOOST_LOG(info) << "Session ended"sv;
 
+#ifdef __linux__
+      // Phase Desk: the app was gone before its first packet came, so nobody saw this stream. The
+      // session can still be resumed (its display is made again then), but the PC's own screens
+      // do not stay off for it until somebody does.
+      if (last_rtsp_session && !finalized_shared_runtime && session.remote_role == remote_session::role_e::game &&
+          !session.config.monitor.input_only && session.video.peer.port() == 0) {
+        platf::linux_display::backend().schedule_revert(std::chrono::milliseconds::zero(), "stream that reached nobody");
+      }
+#endif
+
       // Record session end in persistent history (fires exactly once, after join)
       session_history::end_session(session.history_uuid);
 
@@ -4864,6 +4879,9 @@ namespace stream {
       session->secondary_game_client = launch_session.secondary_game_client;
       session->pointer_notice.enabled = launch_session.pointer_state_notices;
       session_idle::touch();
+#ifdef __linux__
+      session->layout_watch = platf::linux_private_display::watch_layout();
+#endif
       if (session->pointer_notice.enabled) {
         session->pointer_notice.active_window_watch = active_window::watch_fullscreen();
         BOOST_LOG(info) << "Pointer notices on for this session"sv;

@@ -914,6 +914,16 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
     targetFrame.crop.x1 = dst.x + dst.w;
     targetFrame.crop.y1 = dst.y + dst.h;
 
+    // Phase Desk: the picture of a desktop is meant for a screen like this one, whatever curve the
+    // video format names. libplacebo reads BT.709 video as made for a TV (BT.1886) and converted it
+    // for the screen: everything between black and white came out darker than on the host (by up to
+    // 6 of 255). Ordinary (SDR) pictures are shown with the very values they have there.
+    const pl_color_space streamColor = mappedFrame.color;
+    if (!pl_color_space_is_hdr(&mappedFrame.color) && !pl_color_space_is_hdr(&targetFrame.color)) {
+        mappedFrame.color.transfer = targetFrame.color.transfer;
+        mappedFrame.color.hdr = targetFrame.color.hdr;
+    }
+
     // Render the video image and overlays into the swapchain buffer
     targetFrame.num_overlays = (int)overlays.size();
     targetFrame.overlays = overlays.data();
@@ -938,19 +948,12 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
 
     // Apply the colorspace hint for subsequent frames after submitting the
     // current frame. The hint takes the lock held from start_frame to submit_frame.
-    if (!pl_color_space_equal(&mappedFrame.color, &m_LastColorspace)) {
-        m_LastColorspace = mappedFrame.color;
+    if (!pl_color_space_equal(&streamColor, &m_LastColorspace)) {
+        m_LastColorspace = streamColor;
 
-#ifdef Q_OS_DARWIN
-        // The Metal layer displays BT.709 with the sRGB gamma curve.
-        if (pl_color_space_equal(&mappedFrame.color, &pl_color_space_bt709)) {
-            pl_swapchain_colorspace_hint(m_Swapchain, &pl_color_space_srgb);
-        }
-        else
-#endif
-        {
-            pl_swapchain_colorspace_hint(m_Swapchain, &mappedFrame.color);
-        }
+        // SDR: the window says sRGB, like every other window (on macOS, the Metal layer displays
+        // BT.709 with that curve anyway). Said to be BT.709, KWin made the picture darker itself.
+        pl_swapchain_colorspace_hint(m_Swapchain, pl_color_space_is_hdr(&streamColor) ? &streamColor : &pl_color_space_srgb);
     }
 
 #ifdef Q_OS_WIN32

@@ -487,11 +487,10 @@ QStringList StreamCommandLineParser::resolve(const QStringList &args, StreamingP
     // Resolve --multi-controller and --no-multi-controller options
     preferences->multiController = parser.getToggleOptionValue("multi-controller", preferences->multiController);
 
-    // Resolve --quit-after and --no-quit-after options. On unless --no-quit-after, whatever
-    // Settings says: a stream started from here ends with this process, so there is no host
-    // page to come back to and stop the app from — leaving the session open on the host only
-    // meant opening StreamLight again to close it (issue #39).
-    preferences->quitAppAfter = parser.getToggleOptionValue("quit-after", true);
+    // Resolve --quit-after and --no-quit-after options. Without them the setting counts ("End
+    // the session when its window is closed", on by default): the app's own session windows are
+    // started this way too.
+    preferences->quitAppAfter = parser.getToggleOptionValue("quit-after", preferences->quitAppAfter);
 
     // Resolve --absolute-mouse and --no-absolute-mouse options
     preferences->absoluteMouseMode = parser.getToggleOptionValue("absolute-mouse", preferences->absoluteMouseMode);

@@ -209,15 +209,16 @@ QVariant ComputerModel::data(const QModelIndex& index, int role) const
 
         // Phase Desk: no public internet address (it is never used), and only the lines that
         // have something in them.
+        const auto shown = [](const NvAddress& a) { return StreamingPreferences::shownAddress(a.toString()); };
         QString out = tr("Name: %1").arg(computer->name) + '\n' +
                       tr("Status: %1").arg(state) + '\n' +
-                      tr("Connected through: %1").arg(computer->activeAddress.isNull() ? tr("Unknown") : computer->activeAddress.toString()) + '\n';
+                      tr("Connected through: %1").arg(computer->activeAddress.isNull() ? tr("Unknown") : shown(computer->activeAddress)) + '\n';
         if (!computer->localAddress.isNull())
-            out += tr("Local network address: %1").arg(computer->localAddress.toString()) + '\n';
+            out += tr("Local network address: %1").arg(shown(computer->localAddress)) + '\n';
         if (!computer->manualAddress.isNull())
-            out += tr("Address entered by hand: %1").arg(computer->manualAddress.toString()) + '\n';
+            out += tr("Address entered by hand: %1").arg(shown(computer->manualAddress)) + '\n';
         if (!computer->ipv6Address.isNull())
-            out += tr("IPv6 address: %1").arg(computer->ipv6Address.toString()) + '\n';
+            out += tr("IPv6 address: %1").arg(shown(computer->ipv6Address)) + '\n';
         out += tr("MAC address: %1").arg(computer->macAddress.isEmpty() ? tr("Unknown") : QString(computer->macAddress.toHex(':'))) + '\n';
         if (!computer->wakeMacAddress.isEmpty())
             out += tr("Also wakes with: %1").arg(QString(computer->wakeMacAddress.toHex(':'))) + '\n';
@@ -864,6 +865,22 @@ void ComputerModel::removeHostProfile(int computerIndex, int slot)
     emit dataChanged(idx, idx, { ProfileCountRole, ActiveProfileSlotRole, ActiveProfileNameRole });
 }
 
+QSize ComputerModel::fixedDisplaySize(int computerIndex) const
+{
+    if (computerIndex < 0 || computerIndex >= m_Computers.count()) return {};
+    QString uuid;
+    int desktop = 0;
+    {
+        QReadLocker lock(&m_Computers[computerIndex]->lock);
+        uuid = m_Computers[computerIndex]->uuid;
+        for (const NvApp& app : m_Computers[computerIndex]->appList) {
+            if (app.name.compare(QLatin1String("Desktop"), Qt::CaseInsensitive) == 0) { desktop = app.id; break; }
+        }
+    }
+    const QScopedPointer<StreamingPreferences> p(AppSettingsManager::get()->buildPrefs(StreamingPreferences::get(), uuid, desktop));
+    return p->matchScreenResolution ? QSize() : QSize(p->width, p->height);
+}
+
 QVariantMap ComputerModel::runningAppFor(int computerIndex) const
 {
     QVariantMap out;
@@ -872,10 +889,11 @@ QVariantMap ComputerModel::runningAppFor(int computerIndex) const
 
     QSharedPointer<NvComputer> computer = m_Computers[computerIndex];
 
-    QString name;
+    QString name, shows;
     int appId = 0;
     {
         QReadLocker lock(&computer->lock);
+        shows = computer->runningDisplay;
         // ⚠️ Online first: currentGameId is whatever the last serverinfo said, and a host that
         // has since gone away would otherwise keep offering to resume a session it cannot hold.
         if (computer->state != NvComputer::CS_ONLINE || computer->currentGameId == 0)
@@ -893,6 +911,8 @@ QVariantMap ComputerModel::runningAppFor(int computerIndex) const
         return out;
 
     out[QStringLiteral("name")] = name;
+    // For launch()'s vdMode: 1 = a virtual display, 0 = the computer's own, -1 = the host decides.
+    out[QStringLiteral("vdMode")] = shows == QLatin1String("virtual") ? 1 : shows == QLatin1String("desktop") ? 0 : -1;
     // The cache only, never a fetch, and the shared placeholder when the picture is not on
     // disk.
     QUrl cover = BoxArtManager::cachedBoxArt(computer.data(), appId);

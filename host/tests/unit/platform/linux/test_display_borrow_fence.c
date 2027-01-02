@@ -65,7 +65,32 @@ static bool file_size(int fd,off_t expected) {
   return fstat(fd,&st)==0 && st.st_size==expected;
 }
 
+// Phase Desk: a plain '?' is forgotten once the host saw the screens settle, and does not refuse
+// switching the screens on; a permanent '!' and a held lock do.
+static int settled_and_wake(void) {
+  char path[32];
+  int fd=temporary_lock(path), other=open(path,O_RDWR|O_CLOEXEC);
+  CHECK(fd>=0 && other>=0);
+  CHECK(display_borrow_forget_settled(fd));
+  CHECK(display_borrow_mark_uncertain(fd));
+  CHECK(!display_borrow_acquire_lock(fd,false,true));
+  CHECK(display_borrow_acquire_wake(fd));
+  CHECK(!display_borrow_forget_settled(other));   // the lock is held
+  CHECK(!display_borrow_acquire_wake(other));
+  CHECK(flock(fd,LOCK_UN)==0);
+  CHECK(!display_borrow_marker_clean(fd));        // asking is not an answer
+  CHECK(display_borrow_forget_settled(other));
+  CHECK(display_borrow_marker_clean(fd));
+  CHECK(display_borrow_acquire_wake(fd) && !display_borrow_marker_clean(fd));
+  CHECK(flock(fd,LOCK_UN)==0);
+  display_borrow_poison(fd);
+  CHECK(!display_borrow_forget_settled(fd) && !display_borrow_acquire_wake(fd));
+  close(other);close(fd);unlink(path);
+  return 0;
+}
+
 int main(void) {
+  if(settled_and_wake())return 1;
   char path[32];
   int fd=temporary_lock(path);
   CHECK(fd>=0);

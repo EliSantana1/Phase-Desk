@@ -59,6 +59,13 @@ int main(void) {
   output_mode(output, NULL, WL_OUTPUT_MODE_CURRENT, 1920, 1080, 60000);
   output_done(output, NULL);
   output_done(output, NULL); // No repeated topology traffic while idle.
+  logical_size(output, NULL, 1536, 864); // 125 %: wl_output's whole factor does not show every step.
+  output_scale(output, NULL, 2);
+  output_done(output, NULL);
+  logical_size(output, NULL, 1280, 720); // 150 %: the same factor, another size on the desktop.
+  output_done(output, NULL);
+  logical_position(output, NULL, 0, 0);
+  output_done(output, NULL);
   dpms_mode(output, NULL, 0);
   dpms_done(output, NULL);
   output_name(output, NULL, "invalid name");
@@ -69,7 +76,7 @@ int main(void) {
   rewind(capture);
   char content[1024] = {0};
   assert(fread(content, 1, sizeof(content) - 1, capture) > 0);
-  assert(!strcmp(content, "S\tHDMI-A-1\t1\t3\nREADY\nT\tHDMI-A-1\nS\tHDMI-A-1\t1\t0\nT\tHDMI-A-1\n"));
+  assert(!strcmp(content, "S\tHDMI-A-1\t1\t3\nREADY\nT\tHDMI-A-1\nT\tHDMI-A-1\nT\tHDMI-A-1\nS\tHDMI-A-1\t1\t0\nT\tHDMI-A-1\n"));
   fclose(capture);
   return 0;
 }
@@ -424,7 +431,8 @@ with tempfile.TemporaryDirectory(prefix="linux-display-events-") as temporary:
     c_source, c_binary = temporary / "events.c", temporary / "events"
     c_source.write_text(c_program)
     protocol_sources = [str(generated / name) for name in
-                        ("dpms.c", "plasma-window-management.c", "wlr-foreign-toplevel-management-unstable-v1.c")]
+                        ("dpms.c", "plasma-window-management.c", "wlr-foreign-toplevel-management-unstable-v1.c",
+                         "xdg-output-unstable-v1.c")]
     flags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "--libs", "wayland-client"], text=True))
     subprocess.run([c_compiler, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I", str(root),
                     "-I", str(generated), str(c_source), *protocol_sources, *flags,

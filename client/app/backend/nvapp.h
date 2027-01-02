@@ -122,6 +122,13 @@ inline HostControl hostControlKind(int id, const QString& uuid, const QString& n
     return HostControl::None;
 }
 
+/// Whether a control runs beside the host's session, which then is not this one's to end. The
+/// "Virtual Display" entry does not: it is the session itself, the desktop on a display made for it.
+inline bool hostControlRunsBeside(HostControl c)
+{
+    return c != HostControl::None && c != HostControl::VirtualDisplay;
+}
+
 /// The string QML sees for a control — empty for an ordinary app.
 inline QString hostControlName(HostControl c)
 {

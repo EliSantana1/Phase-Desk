@@ -94,7 +94,9 @@ FocusScope {
         var u = hostUuidAt(h.index)
         if (SessionWindows.isOpen(u)) { SessionWindows.show(u); return }
         var running = computerModel.runningAppFor(h.index)
-        if (!SessionWindows.launch(u, running && running.name ? running.name : "Desktop", -1, true, false))
+        // The same kind of session as before: a virtual display again when it was one (with this screen's scaling).
+        if (!SessionWindows.launch(u, running && running.name ? running.name : "Desktop",
+                                   running && running.vdMode !== undefined ? running.vdMode : -1, true, false))
             showError(qsTr("Couldn't open a session window for %1.").arg(h.name))
     }
 
@@ -456,7 +458,7 @@ FocusScope {
         }
         onOpened: { editText.text = renamePcDialog.originalName; editText.forceActiveFocus(); editText.selectAll() }
         onClosed: { editText.clear(); home.forceActiveFocus() }
-        PdText { text: qsTr("A name you'll recognise. It is only used in Phase Desk on this computer.") }
+        PdText { text: qsTr("A name you'll recognize. It is only used in Phase Desk on this computer.") }
         PdField {
             id: editText
             width: parent.width

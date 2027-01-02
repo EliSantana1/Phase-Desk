@@ -945,6 +945,12 @@ namespace platf {
 
   std::string get_mac_address(const std::string_view &address);
 
+  /**
+   * @brief The IPv4 addresses of this computer's network cards that are up, loopback left out.
+   * Phase Desk: reported to apps so a computer reached on one network is known on its others too.
+   */
+  std::vector<std::string> get_local_addresses();
+
   std::string get_local_ip_for_gateway();
 
   std::string from_sockaddr(const sockaddr *const);
@@ -1248,6 +1254,24 @@ namespace platf {
 
   namespace publish {
     [[nodiscard]] std::unique_ptr<deinit_t> start();
+
+    /**
+     * @brief Another host that announces itself on the local network (our own service type).
+     * Phase Desk: paired apps are told about the other hosts at home (src/lan_hosts.h).
+     */
+    struct found_host_t {
+      std::string name;  ///< The announced name.
+      std::string address;  ///< The IPv4 address it resolved to.
+      std::uint16_t port = 0;  ///< Its HTTP port.
+      bool gone = false;  ///< True: the announcement with this name was withdrawn (address and port unset).
+    };
+
+    /**
+     * @brief Watch the local network for hosts that announce themselves. Announces nothing itself.
+     * @param found Called on the watcher's own thread for every host resolved or withdrawn.
+     * @return Stops watching when destroyed; nullptr when this platform cannot watch.
+     */
+    [[nodiscard]] std::unique_ptr<deinit_t> browse(std::function<void(const found_host_t &)> found);
   }
 
   [[nodiscard]] std::unique_ptr<deinit_t> init();

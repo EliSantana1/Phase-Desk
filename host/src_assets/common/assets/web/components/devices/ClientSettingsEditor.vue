@@ -6,7 +6,6 @@ import ClientCommands from '@/components/devices/ClientCommands.vue';
 import SettingsOverrideEditor from '@/components/settings/SettingsOverrideEditor.vue';
 import DisplayTopologyEditor from '@/components/devices/DisplayTopologyEditor.vue';
 import { AppButton, SettingRow, StatusBadge, UiIcon } from '@/components/ui';
-import { useSystemStore } from '@/stores/system';
 
 export type ClientVirtualDisplayMode = 'global' | 'per_client' | 'shared' | 'disabled' | null;
 export type ClientDisplaySelection = 'physical' | 'virtual';
@@ -154,15 +153,6 @@ const permissionOptions = [
   { key: 'input_mouse', mask: 0x00000800 },
   { key: 'input_kbd', mask: 0x00001000 },
 ] as const;
-
-// Phase Desk Host: controller input is a Compatibility Option; its row (and its
-// saved bit) stay untouched but hidden while Compatibility Options are off.
-const system = useSystemStore();
-const visiblePermissionOptions = computed(() =>
-  permissionOptions.filter(
-    (permission) => system.compatibilityOptions || permission.key !== 'input_controller',
-  ),
-);
 
 function hasPermission(mask: number): boolean {
   return Boolean(draft.permissions & mask);
@@ -473,7 +463,7 @@ function applyDisplaySelection(selection: ClientDisplaySelection): void {
           <legend>{{ t('ui.devices.editor.permissions_title') }}</legend>
           <p>{{ t('ui.devices.editor.permissions_description') }}</p>
           <div class="client-permissions__grid">
-            <label v-for="permission in visiblePermissionOptions" :key="permission.key">
+            <label v-for="permission in permissionOptions" :key="permission.key">
               <input
                 type="checkbox"
                 :checked="hasPermission(permission.mask)"

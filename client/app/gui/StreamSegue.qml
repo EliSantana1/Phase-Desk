@@ -90,8 +90,8 @@ Item {
     }
 
     // Resume session captured during sessionFinished (while `session` is still
-    // valid) and consumed by the delayed retry. `session` is nulled by
-    // readyForDeletion before the retry timer fires, so we can't build it later.
+    // valid) and consumed by the delayed retry. `session` is finished by the time
+    // the retry timer fires, so we can't build it later.
     property var _pendingRetrySession : null
 
     function stageStarting(stage)
@@ -278,8 +278,8 @@ Item {
         // different request, not the same one again.
         const codecFallback = !_cancelRequested && session && session.codecFallbackAvailable()
         if (session && ((session.wasNoVideoTraffic() && noVideoRetries > 0) || codecFallback)) {
-            // Build the resume session NOW, while `session` is still valid — it
-            // gets nulled by readyForDeletion before the retry timer fires.
+            // Build the resume session NOW, while `session` is still valid: it is
+            // finished by the time the retry timer fires.
             _pendingRetrySession = session.createRetrySession()
             if (_pendingRetrySession) {
                 SdlGamepadKeyNavigation.enable()

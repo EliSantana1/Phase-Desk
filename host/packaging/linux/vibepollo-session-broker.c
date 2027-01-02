@@ -1400,6 +1400,16 @@ static bool screencast_arguments_are_safe(int argc, char **argv) {
          hex_text_is(argv[3] + sizeof(socket_prefix) - 1, 16) && hex_text_is(argv[4], 32);
 }
 
+static bool clipboard_arguments_are_safe(int argc, char **argv) {
+  // Phase Desk Host: clipboard <socket> <token> reads and sets the desktop's clipboard (text) for
+  // the host, over the named abstract socket (src/platform/linux/session_clipboard.h). Socket and
+  // token are random hex the host chose, checked again by the helper.
+  if (argc != 4 || strcmp(argv[1], "clipboard")) return false;
+  static const char socket_prefix[] = "phasedesk-clip-";
+  return !strncmp(argv[2], socket_prefix, sizeof(socket_prefix) - 1) &&
+         hex_text_is(argv[2] + sizeof(socket_prefix) - 1, 16) && hex_text_is(argv[3], 32);
+}
+
 static bool display_request_uses_bounded_reply(int argc, char **argv) {
   return argc >= 2 && (!strcmp(argv[1], "display-query") ||
                        !strcmp(argv[1], "display-apply") ||
@@ -1430,7 +1440,7 @@ static bool steam_big_picture_request(const char *operation, const char *command
 
 static bool hyprland_request_supported(const struct session_identity *identity, const char *operation) {
   return !strcmp(operation, "display-observe") || !strcmp(operation, "display-observe-events") ||
-         !strcmp(operation, "display-observe-windows") ||
+         !strcmp(operation, "display-observe-windows") || !strcmp(operation, "clipboard") ||
          !strncmp(operation, "audio-", 6) || !strncmp(operation, "provider-", 9) ||
          !strcmp(operation, "app") || !strcmp(operation, "app-elevated") ||
          // X11/Proton launches need the bound Xwayland display.
@@ -1513,8 +1523,8 @@ static int execute_request(int argc, char **argv,
   (void) service_gid;
   if (argc < 2) return 2;
   enum operation {
-    DISPLAY_QUERY, DISPLAY_APPLY, DISPLAY_OBSERVE, SCREENCAST, DISPLAY_POWER, DISPLAY_WAKE, DISPLAY_INHIBIT, DISPLAY_RETAIN, TOUCH_MAP, POINTER_FLAT, AUDIO_GET_DEFAULT, AUDIO_LIST_SINKS, AUDIO_SET_DEFAULT,
-    AUDIO_CREATE_NULL, AUDIO_REMOVE_NULL, AUDIO_CAPTURE, STEAM, STEAM_BIG_PICTURE, STEAM_DIRECT, GLOBAL_LIMITER, LUTRIS, LUTRIS_WAYLAND_HDR, MANAGED_FOCUS,
+    DISPLAY_QUERY, DISPLAY_APPLY, DISPLAY_OBSERVE, SCREENCAST, CLIPBOARD, DISPLAY_POWER, DISPLAY_WAKE, DISPLAY_INHIBIT, DISPLAY_RETAIN, TOUCH_MAP, POINTER_FLAT, AUDIO_GET_DEFAULT, AUDIO_LIST_SINKS, AUDIO_SET_DEFAULT,
+    AUDIO_PREFER_DEFAULT, AUDIO_CREATE_NULL, AUDIO_REMOVE_NULL, AUDIO_CAPTURE, STEAM, STEAM_BIG_PICTURE, STEAM_DIRECT, GLOBAL_LIMITER, LUTRIS, LUTRIS_WAYLAND_HDR, MANAGED_FOCUS,
     PROVIDER_STEAM_SCAN, PROVIDER_LUTRIS_SCAN, PROVIDER_STEAM_ARTWORK, PROVIDER_LUTRIS_ARTWORK, RTX_HDR_FOREGROUND, APP, APP_WAYLAND_HDR,
     APP_ELEVATED, KWIN_CAPTURE
   } operation;
@@ -1536,6 +1546,7 @@ static int execute_request(int argc, char **argv,
   else if (kwin_capture_request(argc, argv, identity)) operation = KWIN_CAPTURE;
 #ifdef VIBEPOLLO_HAVE_WAYLAND_OBSERVER
   else if (display_observe_arguments_are_safe(argc, argv)) operation = DISPLAY_OBSERVE;
+  else if (clipboard_arguments_are_safe(argc, argv) && !strcmp(identity->role, "desktop")) operation = CLIPBOARD;
 #endif
 #ifdef VIBEPOLLO_HAVE_SCREENCAST
   else if (screencast_arguments_are_safe(argc, argv) && !strcmp(identity->role, "desktop")) operation = SCREENCAST;
@@ -1553,6 +1564,7 @@ static int execute_request(int argc, char **argv,
   else if (!strcmp(argv[1], "audio-list-sinks") &&
            (argc == 2 || (argc == 3 && !strcmp(argv[2], "details")))) operation = AUDIO_LIST_SINKS;
   else if (!strcmp(argv[1], "audio-set-default") && argc == 3 && sink_name_is_safe(argv[2])) operation = AUDIO_SET_DEFAULT;
+  else if (!strcmp(argv[1], "audio-prefer-default") && argc == 3 && sink_name_is_safe(argv[2])) operation = AUDIO_PREFER_DEFAULT;
   else if (!strcmp(argv[1], "audio-create-null") && argc == 4 &&
            (audio_channel_count = layout_channel_count(argv[2])) &&
            parse_channel_mapping(argv[3], audio_channel_count, channel_mapping)) operation = AUDIO_CREATE_NULL;
@@ -1623,6 +1635,14 @@ static int execute_request(int argc, char **argv,
     return 126;
   }
 
+  if (!strncmp(argv[1], "audio-", 6)) {
+    /* Phase Desk Host: the sound server's socket by name. Without it pactl first sets the mode
+     * of its folder, which fails here (/run is read-only) as long as nothing else in this login
+     * used sound: the first session after a restart had no sound then. */
+    char server[PATH_MAX];
+    if (snprintf(server, sizeof(server), "unix:%s/pulse/native", getenv("XDG_RUNTIME_DIR")) >= (int) sizeof(server) ||
+        setenv("PULSE_SERVER", server, 1)) return 126;
+  }
   switch (operation) {
     case KWIN_CAPTURE: {
       char *const arguments[] = {"/usr/bin/vibepollo", "--session-kwin-capture",
@@ -1675,6 +1695,16 @@ static int execute_request(int argc, char **argv,
 #else
       break;
 #endif
+    case CLIPBOARD:
+#ifdef VIBEPOLLO_HAVE_WAYLAND_OBSERVER
+      {
+        char *const arguments[] = {"vibepollo-clipboard", argv[2], argv[3], NULL};
+        execv("/usr/libexec/vibeshine/vibepollo-clipboard", arguments);
+        break;
+      }
+#else
+      break;
+#endif
     case SCREENCAST:
 #ifdef VIBEPOLLO_HAVE_SCREENCAST
       {
@@ -1703,6 +1733,16 @@ static int execute_request(int argc, char **argv,
     case AUDIO_SET_DEFAULT: {
       char *const arguments[] = {"pactl", "set-default-sink", argv[2], NULL};
       execv("/usr/bin/pactl", arguments);
+      break;
+    }
+    case AUDIO_PREFER_DEFAULT: {
+      // The output can be gone for a moment: an HDMI output has no sound while its screen is
+      // off. pactl refuses such a name. PipeWire keeps it as the chosen default and uses the
+      // output as soon as it is back. sink_name_is_safe() admits no quote or backslash.
+      char value[160];
+      if (snprintf(value, sizeof(value), "{ \"name\": \"%s\" }", argv[2]) >= (int) sizeof(value)) return 126;
+      char *const arguments[] = {"pw-metadata", "0", "default.configured.audio.sink", value, "Spa:String:JSON", NULL};
+      execv("/usr/bin/pw-metadata", arguments);
       break;
     }
     case AUDIO_CREATE_NULL: {
@@ -2276,6 +2316,14 @@ int main(int argc, char **argv) {
                    "Phase Desk Host session is unavailable or changed.\n");
     free(packet);
     return 126;
+  }
+  if (request.argc == 2 && !strcmp(request.argv[1], "display-settled")) {
+    const int lock = strcmp(identity.role, "desktop") ? -1 : display_borrow_open_lock();
+    const int result = display_borrow_forget_settled(lock) ? 0 : 126;
+    if (lock >= 0) close(lock);
+    (void) send_frame(STDIN_FILENO, VIBEPOLLO_SESSION_EXIT, identity.generation, result, NULL, 0);
+    free(packet);
+    return 0;
   }
   const bool borrow=display_borrow_request(request.argc,request.argv);
   const bool mutation_context=display_mutation_request(request.argc,request.argv);

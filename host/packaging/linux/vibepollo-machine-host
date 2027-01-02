@@ -11,6 +11,7 @@ readonly service_user=vibepollo
 readonly machine_profile=/var/lib/vibepollo
 readonly profile_marker=$machine_profile/.machine-profile
 readonly session_file=/run/vibepollo/session.env
+readonly stop_request=/run/vibepollo/stopped-on-request
 # Removed in favor of per-command elevation; deleted on upgrade and reset.
 readonly legacy_command_manifest=/etc/vibepollo/session-commands
 readonly session_controller=/usr/libexec/vibeshine/vibepollo-session-controller
@@ -708,8 +709,11 @@ run_host() {
       local codecs=H.264
       /usr/bin/grep -Fq 'Found HEVC encoder:' "$host_log" && codecs+=', HEVC'
       /usr/bin/grep -Fq 'Found AV1 encoder:' "$host_log" && codecs+=', AV1'
+      # The tray and the menu entry run without access to this profile: they learn the port here.
+      local page_port
+      page_port=$(/usr/bin/sed -n 's/.*Configuration UI available at \[.*:\([0-9]\{1,5\}\)\/\{0,1\}\].*/\1/p' "$host_log" | /usr/bin/tail -n 1)
       /usr/bin/systemd-notify --pid="$$" --ready \
-        --status="Phase Desk Host generation $session_generation is listening with $codecs encoders" || {
+        --status="Phase Desk Host generation $session_generation is listening with $codecs encoders${page_port:+, page on port $page_port}" || {
           readiness_failed=1
           request_host_shutdown
           break
@@ -738,6 +742,51 @@ run_host() {
   else
     finish_host_supervisor 0
   fi
+}
+
+# A session moves the PC's sound to a silent output and gives the PC's own one back when it ends.
+# A host that stops or dies in the middle of a session cannot do that: it reaches the desktop
+# session only through the broker, and systemd starts no broker connection before the host's stop
+# is over. systemd runs this after every stop of the host instead, and before every start.
+return_sound() {
+  local record=$machine_profile/sound-output sink='' current index name arguments
+  require_root return-sound
+  load_session
+  sound() {
+    user_exec "$session_user" /usr/bin/env -i PATH=/usr/bin LC_ALL=C XDG_RUNTIME_DIR="$session_runtime" \
+      PULSE_SERVER="unix:$session_runtime/pulse/native" /usr/bin/timeout 3 "$@"
+  }
+  current=$(sound pactl get-default-sink 2>/dev/null) || return 0
+  if [[ "$current" == sink-sunshine-* ]]; then
+    [[ ! -f "$record" || -L "$record" ]] || IFS= read -r sink <"$record" || :
+    [[ "$sink" =~ ^[A-Za-z0-9_.@-]{1,127}$ ]] ||
+      sink=$(sound pactl list short sinks | /usr/bin/awk -F '\t' '$2 !~ /^sink-sunshine-/ {print $2; exit}') || sink=''
+    # An HDMI output has no sound while its screen is off. PipeWire then keeps its name as the
+    # chosen output and uses it as soon as it is back.
+    if [[ "$sink" =~ ^[A-Za-z0-9_.@-]{1,127}$ ]]; then
+      sound pactl set-default-sink "$sink" 2>/dev/null ||
+        sound pw-metadata 0 default.configured.audio.sink "{ \"name\": \"$sink\" }" Spa:String:JSON >/dev/null 2>&1 || :
+      /usr/bin/printf 'vibepollo-machine-host: gave the sound output back to %s\n' "$sink"
+    fi
+  fi
+  while IFS=$'\t' read -r index name arguments; do
+    if [[ "$name" == module-null-sink && "$arguments" == *sink_name=sink-sunshine-* && "$index" =~ ^[0-9]+$ ]]; then
+      sound pactl unload-module "$index" 2>/dev/null || :
+    fi
+  done < <(sound pactl list short modules)
+  /usr/bin/rm -f -- "$record"
+}
+
+# After every end of the host. 86 (lifetime::stopped_on_request) means someone stopped it on
+# purpose: the session controller and the tray read the login's id here and leave it off.
+after_stop() {
+  require_root after-stop
+  load_session
+  if [[ "${EXIT_CODE:-}" == exited && "${EXIT_STATUS:-}" == 86 ]]; then
+    /usr/bin/rm -f -- "$stop_request"
+    (umask 022; /usr/bin/printf '%s\n' "$session_id" >"$stop_request")
+  fi
+  return_sound
 }
 
 remove_pam_hook() {
@@ -959,8 +1008,10 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     prepare-profile) [[ $# == 1 ]] || exit 2; prepare_service_profile ;;
     repair-profile) [[ $# == 1 ]] || exit 2; repair_profile_tree ;;
     run) [[ $# == 1 ]] || exit 2; run_host ;;
+    return-sound) [[ $# == 1 ]] || exit 2; return_sound ;;
+    after-stop) [[ $# == 1 ]] || exit 2; after_stop ;;
     remove-pam) [[ $# == 1 ]] || exit 2; remove_pam_hook ;;
     reset) [[ $# == 1 ]] || exit 2; reset_machine ;;
-    *) /usr/bin/printf 'usage: %s {configure USER|configure-auto|migrate-profile|prepare-profile|repair-profile|run|remove-pam|reset}\n' "$0" >&2; exit 2 ;;
+    *) /usr/bin/printf 'usage: %s {configure USER|configure-auto|migrate-profile|prepare-profile|repair-profile|run|return-sound|after-stop|remove-pam|reset}\n' "$0" >&2; exit 2 ;;
   esac
 fi

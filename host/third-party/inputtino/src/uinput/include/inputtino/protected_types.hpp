@@ -1,5 +1,6 @@
 #pragma once
 
+#include <inputtino/mouse_buttons.hpp>
 #include <cstring>
 #include <inputtino/input.hpp>
 #include <iostream>
@@ -62,6 +63,7 @@ struct MouseState {
   libevdev_uinput_ptr mouse_rel = nullptr;
   libevdev_uinput_ptr mouse_abs = nullptr;
   bool absolute = false;
+  MouseButtonsHeld held; // which device pressed which button: its release goes there
 };
 
 struct TouchScreenState {

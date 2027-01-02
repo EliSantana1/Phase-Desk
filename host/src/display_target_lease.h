@@ -104,6 +104,14 @@ namespace display_target {
              barrier_->uncertain.load(std::memory_order_acquire) || barrier_->borrowers != 0;
     }
     bool completion_uncertain() const { return barrier_->uncertain; }
+    // The caller watched the screens answer and hold still after an unconfirmed change, so its
+    // outcome is known now. A fence from a native release stays: nothing can confirm that one.
+    bool confirm_completion() {
+      std::lock_guard lock {barrier_->mutex};
+      if (barrier_->permanent_fence.load(std::memory_order_acquire)) return false;
+      barrier_->uncertain.store(false, std::memory_order_release);
+      return true;
+    }
     // May run from a native runtime_hold destructor while the registry mutex
     // is held. No locks, callbacks, or native actions are allowed here.
     void fence_unknown_release() noexcept {

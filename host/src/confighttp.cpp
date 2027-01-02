@@ -5250,17 +5250,21 @@ namespace confighttp {
 
     BOOST_LOG(warning) << "Requested quit from config page!"sv;
 
+#ifdef __linux__
+    nvhttp::stop_on_request();
+#else
     proc::proc.terminate();
 
-#ifdef _WIN32
+  #ifdef _WIN32
     // ERROR_SHUTDOWN_IN_PROGRESS tells the service not to start it again.
     if (GetConsoleWindow() == NULL && !config::portable_mode()) {
       lifetime::exit_sunshine(ERROR_SHUTDOWN_IN_PROGRESS, true);
     } else
-#endif
+  #endif
     {
       lifetime::exit_sunshine(0, true);
     }
+#endif
     // If exit fails, write a response after 5 seconds.
     std::thread write_resp([response] {
       std::this_thread::sleep_for(5s);

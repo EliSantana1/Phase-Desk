@@ -5,6 +5,7 @@ set -uo pipefail
 readonly controller_source=$1
 # shellcheck source=/dev/null
 source "$controller_source"
+stop_request=$(/usr/bin/mktemp -u)
 controller_binding_definition=$(declare -f binding_matches_candidate)
 controller_host_active_definition=$(declare -f host_unit_is_active)
 controller_shutdown_definition=$(declare -f shutdown_controller)
@@ -72,6 +73,7 @@ reset_scenario() {
   mock_active_first=1
   mock_active_second=1
   mock_active_call=0
+  /usr/bin/rm -f -- "$stop_request"
 }
 
 read_settings() { ((mock_policy)); }
@@ -339,6 +341,24 @@ reset_scenario
 reconcile_once
 expect_events I,Q,R,A,P,A,S
 expect_state 1 1
+
+# A host stopped on request stays off in this login; a new login starts it again.
+reset_scenario
+mock_identity=1
+mock_complete=1
+printf '2\n' >"$stop_request"
+reconcile_once
+expect_events I,Q
+events=()
+reconcile_once
+expect_events I,Q
+expect_state 0 0
+printf '1\n' >"$stop_request"
+events=()
+reconcile_once
+expect_events I,Q,R,A,P,A,S
+expect_state 1 1
+[[ ! -e "$stop_request" ]] || fail_test 'a new login kept the host off'
 
 # A matching healthy host uses the cheap path for four cycles.
 reset_scenario

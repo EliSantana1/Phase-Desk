@@ -13,7 +13,7 @@ root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).reso
 web = root / "src_assets/common/assets/web"
 view = (web / "views/DevicesView.vue").read_text()
 editor = (web / "components/devices/ClientSettingsEditor.vue").read_text()
-crypto = (root / "src/crypto.h").read_text()
+crypto = (root / "src/crypto_perm.h").read_text()
 
 web_all = int(re.search(r"^const PERMISSION_ALL = (0x[0-9a-fA-F]+);", view, re.M).group(1), 16)
 offered = {key: int(mask, 16) for key, mask in

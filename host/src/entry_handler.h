@@ -76,6 +76,14 @@ namespace lifetime {
   extern std::atomic_int desired_exit_code;
 
   /**
+   * Phase Desk: how the installed Linux host tells its session controller that someone stopped
+   * it on purpose (Stop Host in the app, Quit on its page). The controller then leaves it off;
+   * after any other end it starts the host again. Also in vibepollo.service and
+   * vibepollo-machine-host.
+   */
+  constexpr int stopped_on_request = 86;
+
+  /**
    * @brief Terminates Sunshine gracefully with the provided exit code.
    * @param exit_code The exit code to return from main().
    * @param async Specifies whether our termination will be non-blocking.

@@ -685,7 +685,10 @@ loaded_module_matches_installed() {
   [[ -d "$SYS_MODULE_ROOT/$MODULE_NAME" ]] || return 0
   require_command modinfo || return 2
 
-  for field in version srcversion; do
+  # Phase Desk Host: the kernel's own checksum of the driver's source decides. The version number
+  # goes up with every release, also when the driver did not change; a restart was asked for
+  # without need then.
+  for field in srcversion; do
     loaded_path="$SYS_MODULE_ROOT/$MODULE_NAME/$field"
     if [[ ! -f "$loaded_path" || -L "$loaded_path" ]]; then
       return 2

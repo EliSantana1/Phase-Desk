@@ -115,6 +115,9 @@ def fixture(source: str) -> str:
     end = source.index('    if (cached_running_game) synthetic_control =', start)
     end = source.index(';', end) + 1
     launch_prefix = source[start:end]
+    # Needs the live process and session state; its checks are in test_resume_display_change.py.
+    idle = launch_prefix.index('#ifdef __linux__\n      if (end_unattended_desktop_for_virtual_display(')
+    launch_prefix = launch_prefix[:idle] + launch_prefix[launch_prefix.index('#endif\n', idle) + len('#endif\n'):]
 
     return PREAMBLE + r'''
 void advertise(const std::string &client, const remote_session::app_t &entry, const remote_session::game_t &game) {

@@ -205,7 +205,9 @@ namespace platf::linux_private_display::restore_policy {
              std::abs(saved.value("scale", 1.0) - output->value("scale", 1.0)) < 0.01 &&
              saved.value("pos", Configuration::object()) == output->value("pos", Configuration::object()) &&
              saved.value("rotation", 1) == output->value("rotation", 1) &&
-             (!final || saved.value("priority", 0) == output->value("priority", 0)) &&
+             // A desktop whose display order was never set reports priority 0. KWin numbers the
+             // outputs as soon as one changes, so there is no saved order to compare.
+             (!final || saved.value("priority", 0) <= 0 || saved.value("priority", 0) == output->value("priority", 0)) &&
              (!saved.contains("hdr") || saved.value("hdr", false) == output->value("hdr", false));
     });
   }

@@ -28,10 +28,11 @@ assert "consecutive_encoder_initialization_failures = 0;" in video[end:end + 400
 assert "mail->event<bool>(mail::encoder_start_failed)->raise(true);" in branch
 stream = (root / "src" / "stream.cpp").read_text()
 assert "constexpr std::uint32_t encoder_failed_reason = 0x800e9403;" in stream
-video_thread = stream[stream.index("void videoThread(session_t *session) {"):]
+video_thread = stream[stream.index("void videoThread(session_t *session, video::config_t capture_config) {"):]
 video_thread = video_thread[:video_thread.index("void audioThread")]
 assert "session->encoder_start_failed.store(true" in video_thread
-stopping = stream.index("if (session->encoder_start_failed.load(std::memory_order_acquire) ||")
+stopping = stream.index("              if (encoder_failed) {")
 assert "send_termination(session, encoder_failed_reason);" in stream[stopping:stopping + 300]
+assert "const bool encoder_failed = session->encoder_start_failed.load(std::memory_order_acquire) ||" in stream
 assert "MAIL(encoder_start_failed);" in (root / "src" / "globals.h").read_text()
 print("ok")

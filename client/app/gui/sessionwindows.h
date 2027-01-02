@@ -57,6 +57,7 @@ public:
     // Why the last session window of this host did not get going, for its card, until the user
     // acts on it: "" (nothing), "confirm" (the host runs another session and asks before
     // closing it), "error" (the host or the connection said no; problemText() says what),
+    // "lost" (the same, but the session was already up),
     // "timeout" (the window stopped answering), "crashed" (the window closed without a word).
     Q_INVOKABLE QString problem(const QString& uuid) const;
     Q_INVOKABLE QString problemText(const QString& uuid) const;

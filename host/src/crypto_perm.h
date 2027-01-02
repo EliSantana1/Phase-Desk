@@ -38,9 +38,9 @@ namespace crypto {
     _allow_view = view | launch,  // If no view permission is granted, disconnect the device upon permission update
     _all_actions = list | view | launch,
 
-    // Phase Desk Host: a paired device can view, list and launch, with mouse, keyboard and
-    // touch; the rest (clipboard, pen, controller, commands) is added per device.
-    _default = view | list | launch | input_mouse | input_kbd | input_touch,  // Default permissions for new clients
+    // Phase Desk Host: a paired device can view, list and launch, with mouse, keyboard, touch
+    // and controller; the rest (clipboard, pen, commands) is added per device.
+    _default = view | list | launch | input_mouse | input_kbd | input_touch | input_controller,  // Default permissions for new clients
     _no = 0,  // No permissions are granted
     _all = _all_inputs | _all_opeiations | _all_actions,  // All current permissions
   };

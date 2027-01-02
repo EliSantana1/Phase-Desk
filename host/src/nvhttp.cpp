@@ -65,6 +65,7 @@
 #include "tls_client_identity_native.h"
 #include "hdr_request_policy.h"
 #include "jthread.h"
+#include "lan_hosts.h"
 #include "logging.h"
 #include "network.h"
 #include "nvhttp.h"
@@ -438,6 +439,11 @@ namespace nvhttp {
     }
 #endif
 
+    // A session's fps is in thousandths (60000), a display mode's refresh rate in Hz.
+    [[maybe_unused]] int session_refresh_hz(const rtsp_stream::launch_session_t &session) {
+      return session.fps >= 1000 ? static_cast<int>(std::lround(session.fps / 1000.0)) : session.fps;
+    }
+
     std::int64_t now_seconds() {
       return std::chrono::duration_cast<std::chrono::seconds>(
                std::chrono::system_clock::now().time_since_epoch()
@@ -766,7 +772,8 @@ namespace nvhttp {
       return static_cast<int>(std::lround(pixels / std::max(factor, 0.01)));
     }
 
-    void refresh_remote_monitor_baseline(const bool extend_active_stream) {
+    // `starting_owner`: the client whose own Virtual Display is being prepared right now, if any.
+    void refresh_remote_monitor_baseline(const bool extend_active_stream, const std::string &starting_owner = {}) {
       const auto devices = display_helper_integration::enumerate_devices(
         display_device::DeviceEnumerationDetail::Full
       );
@@ -785,6 +792,16 @@ namespace nvhttp {
           managed_outputs.push_back(*output);
         }
       }
+      // Phase Desk: the PC's own screens are off for a session on a display of its own. The name of the
+      // last streamed output alone doesn't say so: after such a session ended beside another device's
+      // Remote Monitor it still named that display, and the next Remote Monitor switched the screens off.
+      const bool unmanaged_private_stream = active_stream_uses_private &&
+        std::find(managed_outputs.begin(), managed_outputs.end(), active_stream_output) == managed_outputs.end() &&
+        std::any_of(devices->begin(), devices->end(), [&](const auto &device) {
+          return device.m_info && (device.m_device_id == active_stream_output || device.m_display_name == active_stream_output);
+        });
+      const bool own_screens_off = config::video.virtual_display_layout == config::video_t::virtual_display_layout_e::exclusive &&
+        (unmanaged_private_stream || remote_display_topology::instance().other_normal_game_identity(starting_owner));
 
       const auto active_game = proc::proc.active_session_guard();
       std::vector<remote_display_topology::node_t> baseline;
@@ -800,7 +817,7 @@ namespace nvhttp {
           if (!active_stream_uses_private || (device.m_device_id != active_stream_output && device.m_display_name != active_stream_output) || std::find(managed_outputs.begin(), managed_outputs.end(), device.m_device_id) != managed_outputs.end()) {
             continue;
           }
-        } else if (active_stream_uses_private &&
+        } else if (own_screens_off &&
                    !platf::linux_private_display::preserve_physical_for_encoded_owner(device.m_device_id)) {
           // A pending exclusive stream still shares the desktop with its lit
           // physical screens until its own encoder accepts the reserved source.
@@ -877,7 +894,7 @@ namespace nvhttp {
         {
           .width = launch_session->width,
           .height = launch_session->height,
-          .refresh_hz = launch_session->fps,
+          .refresh_hz = session_refresh_hz(*launch_session),
           .hdr = rtsp_stream::hdr_capture_required(*launch_session, config::video),
         }
       );
@@ -900,7 +917,7 @@ namespace nvhttp {
       );
       if (reapply_topology) {
         const bool stream_active = has_stream_session_activity();
-        refresh_remote_monitor_baseline(stream_active);
+        refresh_remote_monitor_baseline(stream_active, owner_uuid);
         const auto managed_ids = remote_display_topology::instance().managed_client_identity_ids();
         const auto monitor_ids = remote_display_topology::instance().protected_remote_monitor_client_ids();
         if (platf::linux_private_display::resume_policy::can_use_session_apply_only(
@@ -914,6 +931,12 @@ namespace nvhttp {
           launch_session->virtual_display_needs_resume_apply = true;
           BOOST_LOG(debug) << "Linux private display: deferring the sole game output to the verified session apply.";
           return linux_normal_identity_result_e::ready;
+        }
+        // Phase Desk: whether the PC's own screens stayed on beside this session depended on the
+        // layout KDE had stored for these displays.
+        if (launch_session->virtual_display_layout_override.value_or(config::video.virtual_display_layout) ==
+            config::video_t::virtual_display_layout_e::exclusive) {
+          remote_display_topology::instance().leave_out_physical_screens();
         }
       } else {
         BOOST_LOG(debug) << "Linux private display: reusing the retained game topology without a resume modeset.";
@@ -964,6 +987,7 @@ namespace nvhttp {
         .client_identity_capacity = [] {
           return std::min(static_cast<std::size_t>(config::video.virtual_display_max_clients), platf::linux_private_display::client_output_capacity());
         },
+        .saved_physical_screens = platf::linux_private_display::saved_physical_screens,
       });
       remote_display_topology::instance().set_plaintext_rtsp_warning_provider([](const std::string &) {
         return rtsp_stream::plaintext_route_warning();
@@ -1889,7 +1913,7 @@ namespace nvhttp {
         const remote_display_topology::mode_t mode {
           .width = launch_session->width,
           .height = launch_session->height,
-          .refresh_hz = launch_session->fps,
+          .refresh_hz = session_refresh_hz(*launch_session),
           .hdr = rtsp_stream::hdr_capture_required(*launch_session, config::video),
         };
         const auto reservation = remote_display_topology::instance().reserve_normal_game_identity(
@@ -4296,11 +4320,11 @@ namespace nvhttp {
         if (include_client_name) {
           BOOST_LOG(log_target) << "Permission " << action << " denied for client [" << verified_client->name << "]: it lacks the \"" << perm_label
                                 << "\" permission (current permission mask 0x" << std::hex << (uint32_t) perm << std::dec
-                                << "). Grant it in the Web UI under Client Management.";
+                                << "). Allow it in the Web UI under Devices.";
         } else {
           BOOST_LOG(log_target) << "Permission " << action << " denied: paired client lacks the \"" << perm_label
                                 << "\" permission (current permission mask 0x" << std::hex << (uint32_t) perm << std::dec
-                                << "). Grant it in the Web UI under Client Management.";
+                                << "). Allow it in the Web UI under Devices.";
         }
       } else {
         BOOST_LOG(log_target) << "Permission " << action << " denied: HTTPS client certificate not recognized. The device may need to be re-paired.";
@@ -4317,7 +4341,7 @@ namespace nvhttp {
       msg.reserve(160);
       msg += "Permission denied: this device lacks the \"";
       msg += perm_label;
-      msg += "\" permission. Enable it on the host in the Phase Desk Host Web UI under Client Management.";
+      msg += "\" permission. Allow it on that computer: Phase Desk Host's page, Devices, Edit device.";
       return msg;
     }
 
@@ -4764,9 +4788,44 @@ namespace nvhttp {
         }
 
         tree.put("root.Permission", std::to_string((uint32_t) perm));
+
+        // Phase Desk: the other hosts this one sees at home, with their addresses (lan_hosts_text.h).
+        // Only for paired apps: a stranger on the network is not handed the list of home computers.
+        if (const auto pd_hosts = lan_hosts::serverinfo_field(); !pd_hosts.empty()) {
+          tree.put("root.PdHosts", pd_hosts);
+        }
       } else {
         tree.put("root.mac", "00:00:00:00:00:00");
         tree.put("root.Permission", "0");
+      }
+
+      // Phase Desk: the private IPv4 addresses of this computer on all its networks (home network,
+      // ZeroTier, Tailscale ...). An app that reaches it on one of them remembers the others, so the
+      // computer is found away from home without anybody typing an address. Other clients ignore the field.
+      {
+        std::string pd_addresses;
+        int pd_count = 0;
+        for (const auto &text : platf::get_local_addresses()) {
+          boost::system::error_code ec;
+          const auto parsed = boost::asio::ip::make_address(text, ec);
+          if (ec || !parsed.is_v4()) {
+            continue;
+          }
+          const auto v4 = parsed.to_v4();
+          if (v4.is_loopback() || (v4.to_uint() >> 16) == 0xA9FE || net::from_address(text) != net::LAN) {
+            continue;  // loopback, 169.254.x.x and public addresses are not reported
+          }
+          if (!pd_addresses.empty()) {
+            pd_addresses += ',';
+          }
+          pd_addresses += text;
+          if (++pd_count >= 16) {
+            break;
+          }
+        }
+        if (!pd_addresses.empty()) {
+          tree.put("root.PdAddresses", pd_addresses);
+        }
       }
 
       // Moonlight clients track LAN IPv6 addresses separately from LocalIP which is expected to
@@ -4855,6 +4914,7 @@ namespace nvhttp {
           !(config::input.enable_input_only_mode && current_appid != proc::input_only_app_id);
         tree.put("root.currentgame", expose_active_game ? current_appid : 0);
         tree.put("root.currentgameuuid", expose_active_game ? proc::proc.get_running_app_uuid() : "");
+        if (expose_active_game) tree.put("root.PdRunningDisplay", active_session.virtual_display ? "virtual" : "desktop");
         tree.put("root.state", expose_active_game ? "SUNSHINE_SERVER_BUSY" : "SUNSHINE_SERVER_FREE");
       } else {
         tree.put("root.currentgame", 0);
@@ -5204,8 +5264,50 @@ namespace nvhttp {
       }
     }
 
+    /** A refused session start used to leave no line in the log. */
+    void log_refused_start(const std::string_view what, const pt::ptree &tree) {
+      const auto code = tree.get("root.<xmlattr>.status_code", 200);
+      if (code != 200) {
+        BOOST_LOG(warning) << "Session " << what << " refused (" << code << "): "
+                           << tree.get<std::string>("root.<xmlattr>.status_message", "no reason given");
+      }
+    }
+
     void resume(bool &host_audio, resp_https_t response, req_https_t request, int current_appid, bool normal_app_transition = true, bool launched_from_applist = false, std::uint64_t trace_id = 0);
     void cancel(resp_https_t response, req_https_t request);
+
+#ifdef __linux__
+    /**
+     * Phase Desk Host: a paired client asks for a virtual display while another client's session of
+     * the PC's own screen waits without a connection. Joining it, as for everything else, would show
+     * that screen instead of the display asked for. Such a session holds nothing: no program was
+     * started for it and the desktop stays as it is, so it ends and the caller gets a session of its
+     * own. (A waiting session on a virtual display is kept: see resume().)
+     */
+    bool end_unattended_desktop_for_virtual_display(
+      const args_t &args, const verified_client_t &client, const std::string &caller_uuid, const int current_appid
+    ) {
+      if (current_appid <= 0 || current_appid == proc::input_only_app_id ||
+          util::from_view(get_arg(args, "virtualDisplay", "0")) == 0 || !has_client_perm(client, PERM::launch)) {
+        return false;
+      }
+      std::unique_lock transition_lock {normal_http_app_transition_mutex};
+      if (has_stream_session_activity()) return false;
+      const auto session = proc::proc.active_session_guard();
+      const auto app = proc::proc.resolve_app(current_appid);
+      if (!app || !session.has_active_app || session.virtual_display || session.normal_vdd_identity_token != 0 ||
+          !remote_session::is_secondary_game_client(session.client_uuid, caller_uuid) ||
+          !remote_display_topology::instance().managed_client_identity_ids().empty()) {
+        return false;
+      }
+      const bool plain_desktop = app->cmd.empty() && app->detached.empty() && app->prep_cmds.empty() && app->state_cmds.empty() &&
+                                 app->playnite_id.empty() && app->steam_id.empty() && app->lutris_id.empty() && !app->remote_monitor_profile;
+      if (!plain_desktop) return false;
+      BOOST_LOG(info) << "Virtual display asked for while another device's desktop session waits without a connection; that one ends, nothing runs in it.";
+      proc::proc.terminate(false, true, false, true);
+      return true;
+    }
+#endif
 
     void launch(bool &host_audio, resp_https_t response, req_https_t request, int current_appid, std::uint64_t trace_id = 0) {
       // Trace-enabled launch/resume routes correlate with a private trace ID;
@@ -5234,6 +5336,7 @@ namespace nvhttp {
         }
 
         pt::write_xml(data, tree);
+        log_refused_start("launch", tree);
         response->write(data.str());
         response->close_connection_after_response = true;
 
@@ -5267,6 +5370,11 @@ namespace nvhttp {
 
       auto appid_str = get_arg(args, "appid", "0");
       auto appuuid_str = get_arg(args, "appuuid", "");
+#ifdef __linux__
+      if (end_unattended_desktop_for_virtual_display(args, verified_client, request_client_identity.uuid, current_appid)) {
+        current_appid = 0;
+      }
+#endif
       const auto configured_apps = remote_configured_catalogue(proc::proc.get_apps());
       const auto cached_game = cached_running_game_tiles.resolve(
         request_client_identity.uuid, util::from_view(appid_str), appuuid_str, configured_apps
@@ -5698,9 +5806,7 @@ namespace nvhttp {
             return;
           }
 #endif
-          const auto monitor_fps_hz = launch_session->fps >= 1000 ?
-                                        static_cast<int>(std::lround(launch_session->fps / 1000.0)) :
-                                        launch_session->fps;
+          const auto monitor_fps_hz = session_refresh_hz(*launch_session);
           const auto mode = std::format(
             "{}x{}@{}",
             launch_session->width,
@@ -5832,6 +5938,12 @@ namespace nvhttp {
       }
       std::unique_lock normal_transition_lock {normal_http_app_transition_mutex};
       auto requested_app = proc::proc.resolve_app(appid_str, appuuid_str);
+      // Phase Desk: the list of apps is replaced as a whole when it is read again, so an app that is not
+      // in it is looked for again for a second before the request is refused.
+      for (int tries = 0; !requested_app && !appid_str.empty() && appid_str != "0" && tries < 20; ++tries) {
+        std::this_thread::sleep_for(50ms);
+        requested_app = proc::proc.resolve_app(appid_str, appuuid_str);
+      }
       auto appid = requested_app ? util::from_view(requested_app->id) : util::from_view(appid_str);
       auto current_app_uuid = proc::proc.get_running_app_uuid();
       bool is_input_only = config::input.enable_input_only_mode && (appid == proc::input_only_app_id || (appuuid_str == REMOTE_INPUT_UUID));
@@ -5874,6 +5986,19 @@ namespace nvhttp {
           tree.put("root.<xmlattr>.status_message", "App terminated.");
 
 
+          return;
+        }
+
+        // Phase Desk: an app this host does not have is refused before its screens are touched. It used
+        // to come out only when the Virtual Display stood already, which then had to go again.
+        if (!requested_app && (appid > 0 || !appuuid_str.empty()) &&
+            (current_appid <= 0 || current_appid == proc::input_only_app_id) &&
+            appid != current_appid && (appuuid_str.empty() || appuuid_str != current_app_uuid)) {
+          BOOST_LOG(error) << "NVHTTP launch trace #" << trace_id << " requested app was not found. Known apps: " << proc::proc.get_apps().size() << '.';
+          tree.put("root.resume", 0);
+          tree.put("root.<xmlattr>.status_code", 404);
+          tree.put("root.<xmlattr>.status_message", "Cannot find requested application");
+          tree.put("root.gamesession", 0);
           return;
         }
 
@@ -6183,6 +6308,9 @@ namespace nvhttp {
 #elif defined(__linux__)
       platf::linux_display::prepared_display_t prepared;
       if (!launch_session->input_only) {
+        // Switching the PC's screen off takes its HDMI sound output away, and PipeWire then picks
+        // another one. Read which output the PC uses before that happens.
+        request_audio_hold.capture_if_empty_and_attach(launch_session->audio_context_guard);
         prepared = platf::linux_display::backend().prepare_session(
           *launch_session, no_active_sessions, allow_display_changes
         );
@@ -6486,6 +6614,7 @@ namespace nvhttp {
       revert_display_configuration = false;
       output_override_guard.disable();
       runtime_overrides_guard.disable();
+      if (no_active_sessions) proc::proc.note_session_display(launch_session->virtual_display);
       add_client_display_warning(tree, *launch_session, !no_active_sessions || is_input_only);
       if (!virtual_display_fallback_message.empty()) {
         add_client_warning(tree, proc::display_policy::virtual_display_unavailable_warning, virtual_display_fallback_message);
@@ -6521,6 +6650,7 @@ namespace nvhttp {
       }
 
       pt::write_xml(data, tree);
+      log_refused_start("resume", tree);
       const auto response_body = data.str();
       const auto status_code = tree.get("root.<xmlattr>.status_code", 200);
       if (trace_id != 0) {
@@ -6609,6 +6739,13 @@ namespace nvhttp {
     const bool secondary_game_client = remote_session::is_secondary_game_client(
       active_game.client_uuid, request_client_identity.uuid
     );
+    // Phase Desk: Resume opens what the session showed before. A client that says nothing about it
+    // (Phase Desk up to 0.1.10) got whatever the host's settings say for a new session, which could
+    // be the PC's own screen for a virtual display session, or the other way round.
+    if (no_active_sessions && !secondary_game_client && active_game.has_active_app && !args.contains("virtualDisplay")) {
+      args.emplace("virtualDisplay", active_game.virtual_display ? "1" : "0");
+      BOOST_LOG(info) << "Resume: this session shows " << (active_game.virtual_display ? "a virtual display" : "the PC's own screen") << "; it opens the same again.";
+    }
     std::optional<std::string> retained_game_output;
 #ifdef _WIN32
     std::optional<std::string> retained_game_device_id;
@@ -6661,9 +6798,15 @@ namespace nvhttp {
 #ifdef __linux__
     // Phase Desk Host: when the client that owns the retained private display
     // resumes asking for a different mode or scale (its screen changed), its
-    // display is prepared again instead of being joined unchanged.
-    if (no_active_sessions && retained_game_output && !secondary_game_client &&
-        platf::linux_private_display::output_for_client(request_client_identity.uuid) == retained_game_output) {
+    // display is prepared again instead of being joined unchanged. The same for
+    // another paired client that asks for a virtual display while the owner is
+    // away: it gets its own size on the session's display. The display stays the
+    // owner's, who gets his size back the same way.
+    bool private_display_for_other_client = false;
+    const bool other_client_wants_virtual = secondary_game_client && util::from_view(get_arg(args, "virtualDisplay", "0")) != 0;
+    if (no_active_sessions && retained_game_output && (!secondary_game_client || other_client_wants_virtual) &&
+        platf::linux_private_display::output_for_client(
+          secondary_game_client ? active_game.client_uuid : request_client_identity.uuid) == retained_game_output) {
       const auto live = platf::linux_private_display::desktop_output_geometry();
       const auto current = std::find_if(live.begin(), live.end(), [&](const auto &output) {
         return output.name == *retained_game_output;
@@ -6681,12 +6824,19 @@ namespace nvhttp {
         // Not joined: the resume prepares this client's display like a new session.
         retained_game_output.reset();
         retained_game_output_ready = false;
-        BOOST_LOG(info) << "Resume asks for a different display mode or scale; preparing this client's display again.";
+        private_display_for_other_client = secondary_game_client;
+        BOOST_LOG(info) << "Resume asks for a different display mode or scale; preparing "
+                        << (secondary_game_client ? "the session's display for this client." : "this client's display again.");
       }
     }
 #endif
     const bool joining_existing_game_output =
-      secondary_game_client || remote_session::joins_existing_game_output(
+#ifdef __linux__
+      (secondary_game_client && !private_display_for_other_client) ||
+#else
+      secondary_game_client ||
+#endif
+      remote_session::joins_existing_game_output(
         remote_session::role_e::game,
         !no_active_sessions,
         retained_game_output_ready,
@@ -7101,6 +7251,8 @@ namespace nvhttp {
 #elif defined(__linux__)
     platf::linux_display::prepared_display_t prepared;
     if (!joining_existing_game_output) {
+      // See the launch route: the sound output is read before the screens change.
+      request_audio_hold.capture_if_empty_and_attach(launch_session->audio_context_guard);
       prepared = platf::linux_display::backend().prepare_session(
         *launch_session, no_active_sessions, allow_session_display_changes
       );
@@ -7369,6 +7521,7 @@ namespace nvhttp {
     output_override_guard.disable();
     runtime_overrides_guard.disable();
     revert_display_configuration = false;
+    if (no_active_sessions && !secondary_game_client) proc::proc.note_session_display(launch_session->virtual_display);
     add_client_display_warning(tree, *launch_session, joining_existing_game_output || is_input_only);
     if (!virtual_display_fallback_message.empty()) {
       add_client_warning(tree, proc::display_policy::virtual_display_unavailable_warning, virtual_display_fallback_message);
@@ -7524,6 +7677,35 @@ namespace nvhttp {
     tree.put("root.<xmlattr>.status_code", 200);
   }
 
+  void stop_on_request() {
+    std::thread([]() {
+      std::this_thread::sleep_for(500ms);  // let the answer reach whoever asked
+#ifdef __linux__
+      {
+        std::lock_guard lock {launch_request_mutex};
+        host_stream_control::activity_guard_t activity;
+        rtsp_stream::terminate_sessions(false);
+        proc::proc.terminate();
+      }
+      // No next host takes the displays over, so the PC's own ones come back first.
+      const auto displays = platf::linux_private_display::terminate_all();
+      if (!displays.topology_restored) {
+        BOOST_LOG(warning) << "The PC's own displays could not be confirmed before the host stopped."sv;
+      }
+      const auto *machine_host = std::getenv("VIBEPOLLO_MACHINE_HOST");
+      lifetime::exit_sunshine(machine_host && machine_host == "1"sv ? lifetime::stopped_on_request : 0, true);
+#else
+      proc::proc.terminate();
+  #ifdef _WIN32
+      // ERROR_SHUTDOWN_IN_PROGRESS tells the service not to start it again.
+      lifetime::exit_sunshine(config::portable_mode() ? 0 : ERROR_SHUTDOWN_IN_PROGRESS, true);
+  #else
+      lifetime::exit_sunshine(0, true);
+  #endif
+#endif
+    }).detach();
+  }
+
   // Phase Desk: Stop Host. Any paired device may stop the host; it answers first, then quits as
   // the web interface's Quit does (an installed host stays stopped until the PC restarts or it
   // is started again; a portable copy until its program is opened again).
@@ -7545,16 +7727,7 @@ namespace nvhttp {
     if (!verified_client) return;
 
     BOOST_LOG(warning) << "Stop requested by a paired device: "sv << verified_client->name;
-    std::thread([]() {
-      std::this_thread::sleep_for(500ms);  // let the answer reach the device
-      proc::proc.terminate();
-#ifdef _WIN32
-      // ERROR_SHUTDOWN_IN_PROGRESS tells the service not to start it again.
-      lifetime::exit_sunshine(config::portable_mode() ? 0 : ERROR_SHUTDOWN_IN_PROGRESS, true);
-#else
-      lifetime::exit_sunshine(0, true);
-#endif
-    }).detach();
+    stop_on_request();
   }
 
   // Phase Desk clients allowed to change host settings read the recent connections from the
@@ -8206,7 +8379,25 @@ namespace nvhttp {
 
       }
       if (err_str) {
-        BOOST_LOG(warning) << "SSL Verification error :: "sv << err_str;
+        // An app that isn't paired yet proves which computer this is at every look at its list,
+        // about once a second. One line per app and reason an hour says the same as thousands.
+        static std::mutex reported_mutex;
+        static std::map<std::string, std::chrono::steady_clock::time_point> reported;
+        bool first = true;
+        try {
+          const auto key = req->remote_endpoint().address().to_string() + ' ' + err_str;
+          const auto now = std::chrono::steady_clock::now();
+          std::lock_guard<std::mutex> lock(reported_mutex);
+          std::erase_if(reported, [&](const auto &entry) { return now - entry.second > std::chrono::hours(1); });
+          first = reported.size() >= 256 || reported.emplace(key, now).second;
+        } catch (...) {
+          // The peer is gone already: report it as before.
+        }
+        if (first) {
+          BOOST_LOG(warning) << "SSL Verification error :: "sv << err_str << " (repeats from this address are not logged for an hour)"sv;
+        } else {
+          BOOST_LOG(debug) << "SSL Verification error :: "sv << err_str;
+        }
         return verified;
       }
 

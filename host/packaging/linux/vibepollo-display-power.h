@@ -52,13 +52,16 @@ static void display_power_report_activity(void) {
 
 static bool display_power_wake(void) {
   const int lock=display_borrow_inherited_lock();
-  if(lock==-2 || (lock>=0 && !display_borrow_acquire_lock(lock,false,true)))return false;
+  if(lock==-2 || (lock>=0 && !display_borrow_acquire_wake(lock)))return false;
   char *const arguments[] = {
     "kscreen-doctor", "--dpms", "on", NULL
   };
   // The bounded runner owns/reaps its child. Keep stdout exclusively for the
   // readiness byte consumed by the host.
   bool result=run_command_bounded("/usr/bin/kscreen-doctor", arguments, 3000) == 0;
+  /* Phase Desk Host: one missed answer used to refuse the session, and every later one until
+   * the computer was restarted. Asking again is harmless. */
+  if(!result)result=run_command_bounded("/usr/bin/kscreen-doctor", arguments, 3000) == 0;
   if(result) {
     display_power_report_activity();
     /* Phase Desk Host: lift a dim the power manager lost track of (best effort; the helper

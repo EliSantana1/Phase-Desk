@@ -9,6 +9,7 @@
 #include <QScreen>
 #include <QHash>
 #include <QMutex>
+#include <QRegularExpression>
 #include <QWindow>
 #include "SDL_compat.h"
 #include <QReadWriteLock>
@@ -43,7 +44,9 @@
 #define SER_VIDEODEC "videodec"
 #define SER_WINDOWMODE "windowmode"
 #define SER_MDNS "mdns"
-#define SER_QUITAPPAFTER "quitAppAfter"
+// A new name: the old one ("quitAppAfter", off by default) was never looked at by the session
+// windows, which always ended the session. On by default keeps that.
+#define SER_QUITAPPAFTER "pd/endonclose"
 #define SER_ABSMOUSEMODE "mouseacceleration"
 #define SER_ABSTOUCHMODE "abstouchmode"
 #define SER_STARTWINDOWED "startwindowed"
@@ -262,7 +265,7 @@ void StreamingPreferences::reload()
     playAudioOnHost = settings.value(SER_HOSTAUDIO, false).toBool();
     multiController = settings.value(SER_MULTICONT, true).toBool();
     enableMdns = settings.value(SER_MDNS, true).toBool();
-    quitAppAfter = settings.value(SER_QUITAPPAFTER, false).toBool();
+    quitAppAfter = settings.value(SER_QUITAPPAFTER, true).toBool();
     absoluteMouseMode = settings.value(SER_ABSMOUSEMODE, true).toBool();
     absoluteTouchMode = settings.value(SER_ABSTOUCHMODE, true).toBool();
     // Frame pacing. Off, or the software Pacer. Migrate from the old boolean, where
@@ -803,6 +806,21 @@ int StreamingPreferences::windowScalePercent(QWindow* window)
 bool StreamingPreferences::isHostScaleValue(int percent)
 {
     return hostScalePercentages().contains(percent);
+}
+
+QString StreamingPreferences::maskedAddress(const QString& address)
+{
+    if (address.isEmpty()) return address;
+    static const QRegularExpression v4(QStringLiteral("^\\d{1,3}(\\.\\d{1,3}){3}(:\\d+)?$"));
+    const QString dots(3, QChar(0x2022));
+    if (v4.match(address).hasMatch()) return QStringList(4, dots).join(QLatin1Char('.'));
+    if (address.count(QLatin1Char(':')) > 1) return dots + QLatin1Char(':') + dots + QStringLiteral("::") + dots;
+    return dots + dots;
+}
+
+QString StreamingPreferences::shownAddress(const QString& address)
+{
+    return get()->hideHostIps ? maskedAddress(address) : address;
 }
 
 int StreamingPreferences::hostScaleToSend(int setting, double devicePixelRatio)

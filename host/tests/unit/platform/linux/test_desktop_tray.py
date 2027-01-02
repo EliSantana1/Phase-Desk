@@ -299,6 +299,43 @@ class TrayTests(unittest.TestCase):
                           subprocess.CompletedProcess([], 0, output, "")):
             self.assertEqual(tray.read_services(), {tray.HOST: "inactive", tray.CONTROLLER: "active"})
 
+    def test_page_port_is_the_one_the_running_host_reports(self):
+        def read(status):
+            output = f"ActiveState=active\nId={tray.HOST}\nStatusText={status}\n\nId={tray.CONTROLLER}\nActiveState=active\n"
+            with patch.object(tray.subprocess, "run", return_value=
+                              subprocess.CompletedProcess([], 0, output, "")):
+                self.assertEqual(tray.read_services(), {tray.HOST: "active", tray.CONTROLLER: "active"})
+            return tray.page_port()
+        with patch.dict(tray._page_port, reported=None):
+            self.assertEqual(tray.page_port(), 47990)
+            base = "Phase Desk Host generation 1 is listening with H.264 encoders"
+            self.assertEqual(read(base), 47990)  # a host that does not say it
+            self.assertEqual(read(base + ", page on port 58990"), 58990)
+            self.assertEqual(read(""), 58990)  # restarting: the last one known
+            self.assertEqual(read(base + ", page on port 99999"), 58990)
+            self.assertEqual(read(base + ", page on port 47990"), 47990)
+
+    def test_host_stopped_on_request_is_told_apart_from_a_starting_one(self):
+        def state(requested, host="inactive"):
+            output = (f"ActiveState={host}\nId={tray.HOST}\n\n"
+                      f"Id={tray.CONTROLLER}\nActiveState=active\n")
+            with tempfile.TemporaryDirectory() as directory:
+                request = Path(directory) / "stopped-on-request"
+                if requested:
+                    request.write_text("3\n")
+                with (patch.object(tray, "STOP_REQUEST", request),
+                      patch.object(tray.subprocess, "run", return_value=
+                                   subprocess.CompletedProcess([], 0, output, ""))):
+                    return tray.read_services()
+        self.assertEqual(state(True)[tray.HOST], "stopped")
+        self.assertEqual(tray.presentation(state(True)), ("Stopped", "stopped"))
+        self.assertEqual(state(False)[tray.HOST], "inactive")
+        self.assertEqual(state(True, "active")[tray.HOST], "active")
+        self.assertEqual(tray.start_action_for(state(True)), "restart")
+        self.assertIsNone(tray.start_action_for(state(False)))
+        self.assertIsNone(tray.start_action_for(state(True, "active")))
+        self.assertEqual(tray.start_action_for({tray.HOST: "inactive", tray.CONTROLLER: "inactive"}), "start")
+
     def test_tray_contacts_no_outside_server(self):
         source = (ROOT / "packaging/linux/vibepollo-tray.py").read_text()
         for needle in ("urllib", "github.com", "api.github", "http://", "Check for Update"):

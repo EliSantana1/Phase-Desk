@@ -503,6 +503,24 @@ namespace platf {
     return {port, std::string {data}};
   }
 
+  std::vector<std::string> get_local_addresses() {
+    std::vector<std::string> out;
+    auto ifaddrs = get_ifaddrs();
+    for (auto pos = ifaddrs.get(); pos != nullptr; pos = pos->ifa_next) {
+      if (!pos->ifa_addr || pos->ifa_addr->sa_family != AF_INET) {
+        continue;
+      }
+      if (!(pos->ifa_flags & IFF_UP) || (pos->ifa_flags & IFF_LOOPBACK)) {
+        continue;
+      }
+      auto text = from_sockaddr(pos->ifa_addr);
+      if (std::find(out.begin(), out.end(), text) == out.end()) {
+        out.emplace_back(std::move(text));
+      }
+    }
+    return out;
+  }
+
   std::string get_mac_address(const std::string_view &address) {
     auto ifaddrs = get_ifaddrs();
 

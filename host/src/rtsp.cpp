@@ -48,6 +48,7 @@ extern "C" {
 #if defined(_WIN32)
   #include "platform/windows/misc.h"
 #elif defined(__linux__)
+  #include "platform/linux/display_backend.h"
   #include "platform/linux/routed_link.h"
 #endif
 #include "hardware_metrics_session.h"
@@ -1383,7 +1384,14 @@ namespace rtsp_stream {
         }
       }
       for (const auto &session : to_cleanup) {
-        stream::session::stop(*session);
+        // Phase Desk: a session ended here on purpose (End Session on another device, the idle
+        // timeout, the host stopping) says so to its app. Without the word the app reported
+        // "Connection terminated, error code -1", as if something had gone wrong.
+        if (all) {
+          stream::session::graceful_stop(*session);
+        } else {
+          stream::session::stop(*session);
+        }
         stream::session::join(*session);
       }
       if (needs_expiry) {
@@ -1755,10 +1763,21 @@ namespace rtsp_stream {
       const stream::session::shared_runtime_finalize_context_t finalize_context {
         .virtual_display_guid_bytes = virtual_display_guid_bytes,
       };
-      (void) stream::session::finalize_shared_runtime_if_idle(
+      const bool finalized = stream::session::finalize_shared_runtime_if_idle(
         "rtsp_launch_timeout",
         finalize_context
       );
+#ifdef __linux__
+      // Phase Desk: a Virtual Display connection switches the physical screens
+      // off while it is set up. If its stream never arrives, give them back as
+      // a stream end does. The restore stands down by itself while a stream, a
+      // start-up or a Remote Monitor still owns the display.
+      if (!finalized && !pending_launches_remain) {
+        platf::linux_display::backend().schedule_revert(std::chrono::milliseconds::zero(), "launch timeout");
+      }
+#else
+      (void) finalized;
+#endif
     }
 
     route_candidates_t launch_route_candidates(const std::string &remote_address) {

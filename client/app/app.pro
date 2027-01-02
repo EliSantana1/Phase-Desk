@@ -242,6 +242,7 @@ SOURCES += \
     streaming/session.cpp \
     streaming/hostclipboard.cpp \
     streaming/wayland/pdactivate.cpp \
+    streaming/wayland/pdgone.cpp \
     gui/sessionwindows.cpp \
     gui/windowscale.cpp \
     backend/sessionlink.cpp \
@@ -318,6 +319,7 @@ HEADERS += \
     streaming/session.h \
     streaming/hostclipboard.h \
     streaming/wayland/pdactivate.h \
+    streaming/wayland/pdgone.h \
     gui/sessionwindows.h \
     gui/windowscale.h \
     backend/sessionlink.h \

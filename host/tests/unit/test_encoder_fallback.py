@@ -23,9 +23,10 @@ assert "return;" not in body, "capture_async must report whether another encoder
 # The shared producer captures in chosen_encoder's memory type; a stream on an encoder with
 # another one (software, another GPU's encoder on Linux) gets its own. Windows hardware
 # encoders all capture through DXGI and keep sharing it (one duplication per output).
-assert ("private_source ||\n        (encoder_override != nullptr && chosen_encoder != nullptr &&\n"
-        "         encoder_override->platform_formats->dev_type != chosen_encoder->platform_formats->dev_type)\n    };") in body
-assert "start_capture_async_with(ctx, encoder_override ? encoder_override : chosen_encoder)" in body
+assert "private_source || captures_apart_from_active(encoder_override)" in body
+apart = video[video.index("    bool captures_apart_from_active(const encoder_t *encoder) {"):][:400]
+assert "encoder->platform_formats->dev_type != active->platform_formats->dev_type;" in apart
+assert "start_capture_async_with(ctx, encoder_override)" in body
 # Moving to another encoder keeps the session alive.
 guard = body[body.index("auto lg = util::fail_guard"):]
 guard = guard[:guard.index("});")]
@@ -80,8 +81,8 @@ own = video[video.index("    encoder_t *encoder_for_stream_display(const config_
 own = own[:own.index("    void continue_on_another_encoder(")]
 linux = own[own.index("#elif defined(__linux__)"):]
 assert "platf::display_names(encoder.platform_formats->dev_type)" in linux
-assert "if (lists_display(*chosen_encoder)) {\n        return nullptr;" in linux
-assert "!lists_display(*candidate) || !hardware_encoder_takes_stream(*candidate, config, chosen_encoder->name, wanted)" in linux
+assert "if (lists_display(*active)) {\n        return nullptr;" in linux
+assert "!lists_display(*candidate) || !hardware_encoder_takes_stream(*candidate, config, active->name, wanted)" in linux
 assert "nvenc_policy.fail_closed" in linux and "candidate == &software" in linux
 
 check = video[video.index("bool software_fallback_available() {"):]
@@ -90,7 +91,7 @@ assert "std::lock_guard<std::mutex> lock(encoder_probe_mutex);" in check
 assert "validate_encoder(software, false" in check
 assert "bool software_encodes(const config_t &config) {\n    if (config.videoFormat != 0) {" in video
 
-probe = video[video.index("  int probe_encoders() {"):]
+probe = video[video.index("  static std::optional<int> probe_encoders_impl(safe::signal_t *shutdown) {"):]
 probe = probe[:probe.index("Unable to initialize a working video encoder during startup.")]
 vk = probe[probe.index("if (new_encoder == &vulkan && config::video.encoder.empty() &&"):]
 # VA-API is checked only when Vulkan lacks something VA-API could have, and taken only when it

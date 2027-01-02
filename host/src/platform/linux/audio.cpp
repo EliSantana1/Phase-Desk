@@ -4,6 +4,8 @@
  */
 // standard includes
 #include <bitset>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <sstream>
 #include <thread>
@@ -20,6 +22,7 @@
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "audio_sink_status.h"
+#include "private_display.h"
 #include "src/thread_safe.h"
 
 namespace platf {
@@ -100,6 +103,13 @@ namespace platf {
 
     session_command_result_t run_session_command(const std::vector<std::string> &command) {
       session_command_result_t result;
+      // Phase Desk: systemd starts no broker connection until a stop of the host is over, so a
+      // request made during that stop would hold it up until its deadline. What is left open
+      // here, `vibepollo-machine-host return-sound` does right after the stop.
+      if (linux_private_display::process_shutdown_preserve_requested()) {
+        result.stderr_text = "the host is stopping";
+        return result;
+      }
       std::vector<const gchar *> argv;
       argv.reserve(command.size() + 2);
       argv.push_back(session_exec_path);
@@ -203,14 +213,48 @@ namespace platf {
       GInputStream *output_;
     };
 
+    // Phase Desk: the silent outputs a session plays into.
+    bool is_session_sink(const std::string_view name) {
+      return name.starts_with("sink-sunshine-"sv);
+    }
+
+    // Phase Desk: the PC's own sound output while a session has it on a silent one. In a file,
+    // because a host that stops or dies in the middle of a session cannot give it back itself.
+    std::filesystem::path sound_output_record() {
+      return appdata() / "sound-output";
+    }
+
     class session_audio_control_t final: public audio_control_t {
     public:
       int set_sink(const std::string &sink) override {
+        if (is_session_sink(sink) && !host_sink_.empty()) {
+          std::ofstream {sound_output_record(), std::ios::trunc} << host_sink_ << '\n';
+        }
         const auto result = run_session_command({"audio-set-default", sink});
         if (!result.success) {
           BOOST_LOG(error) << "Couldn't set session default sink [" << sink << "]: " << result.stderr_text;
           return -1;
         }
+        return 0;
+      }
+
+      // Phase Desk: a session can end before the PC's own screen is back, and an HDMI output
+      // has no sound until then. Its name is given back as the chosen default right away;
+      // PipeWire switches to it when it appears.
+      int restore_sink(const std::string &sink) override {
+        if (!run_session_command({"audio-set-default", sink}).success) {
+          if (!run_session_command({"audio-prefer-default", sink}).success) {
+            if (linux_private_display::process_shutdown_preserve_requested()) {
+              BOOST_LOG(info) << "Sound output [" << sink << "] is given back after the host has stopped.";
+            } else {
+              BOOST_LOG(warning) << "Couldn't give the sound output back to [" << sink << "].";
+            }
+            return -1;
+          }
+          BOOST_LOG(info) << "Sound output [" << sink << "] is not there yet; it becomes the default again when it returns.";
+        }
+        std::error_code ignored;
+        std::filesystem::remove(sound_output_record(), ignored);
         return 0;
       }
 
@@ -293,6 +337,15 @@ namespace platf {
 
         sink_t sink;
         sink.host = trim_session_output(default_sink.stdout_text);
+        // Phase Desk: a silent output left over from a host that could not clean up is not
+        // this PC's own. Give that one back first, or it would stay silent for good.
+        if (is_session_sink(sink.host)) {
+          if (const auto own = own_sink(); !own.empty() && restore_sink(own) == 0) {
+            BOOST_LOG(info) << "Sound output [" << own << "] taken back from an earlier session.";
+            sink.host = own;
+          }
+        }
+        host_sink_ = is_session_sink(sink.host) ? std::string {} : sink.host;
         const bool stereo = ensure_null_sink(
           "sink-sunshine-stereo", speaker::map_stereo, sizeof(speaker::map_stereo), index_.stereo
         );
@@ -319,11 +372,31 @@ namespace platf {
       }
 
     private:
+      std::string host_sink_;
+
       struct {
         std::optional<std::uint32_t> stereo;
         std::optional<std::uint32_t> surround51;
         std::optional<std::uint32_t> surround71;
       } index_;
+
+      // The recorded output, or else the first one that is not a session's.
+      std::string own_sink() {
+        std::string name;
+        if (std::ifstream record {sound_output_record()}; record && std::getline(record, name) && !name.empty()) {
+          return name;
+        }
+        const auto result = run_session_command({"audio-list-sinks"});
+        std::istringstream lines {result.stdout_text};
+        for (std::string line; std::getline(lines, line);) {
+          std::istringstream fields {line};
+          std::string number;
+          if (std::getline(fields, number, '\t') && std::getline(fields, name, '\t') && !is_session_sink(name)) {
+            return name;
+          }
+        }
+        return {};
+      }
 
       bool ensure_null_sink(
         const char *name,

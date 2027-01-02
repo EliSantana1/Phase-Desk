@@ -144,12 +144,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-display-observer.c"
                 "${CMAKE_BINARY_DIR}/generated-src/dpms.c"
                 "${CMAKE_BINARY_DIR}/generated-src/plasma-window-management.c"
-                "${CMAKE_BINARY_DIR}/generated-src/wlr-foreign-toplevel-management-unstable-v1.c")
+                "${CMAKE_BINARY_DIR}/generated-src/wlr-foreign-toplevel-management-unstable-v1.c"
+                "${CMAKE_BINARY_DIR}/generated-src/xdg-output-unstable-v1.c")
         set_target_properties(vibepollo_display_observer PROPERTIES OUTPUT_NAME "vibepollo-display-observer")
         target_include_directories(vibepollo_display_observer PRIVATE
                 "${CMAKE_BINARY_DIR}/generated-src" ${WAYLAND_INCLUDE_DIRS})
         target_link_libraries(vibepollo_display_observer PRIVATE ${WAYLAND_LIBRARIES})
         target_compile_definitions(vibepollo_session_broker PRIVATE VIBEPOLLO_HAVE_WAYLAND_OBSERVER=1)
+        # Phase Desk Host: reads and sets the desktop's clipboard, as the desktop user, for
+        # "Shared clipboard" (session_clipboard.h).
+        add_executable(vibepollo_clipboard
+                "${CMAKE_SOURCE_DIR}/packaging/linux/vibepollo-clipboard.c"
+                "${CMAKE_BINARY_DIR}/generated-src/ext-data-control-v1.c"
+                "${CMAKE_BINARY_DIR}/generated-src/wlr-data-control-unstable-v1.c")
+        set_target_properties(vibepollo_clipboard PROPERTIES OUTPUT_NAME "vibepollo-clipboard")
+        target_include_directories(vibepollo_clipboard PRIVATE
+                "${CMAKE_BINARY_DIR}/generated-src" ${WAYLAND_INCLUDE_DIRS})
+        target_link_libraries(vibepollo_clipboard PRIVATE ${WAYLAND_LIBRARIES})
         # Phase Desk Host: asks KWin, as the desktop user, for an output's screen cast and
         # hands the PipeWire connection to the machine host (session_screencast.h).
         if(KWIN_FOUND AND ${SUNSHINE_ENABLE_DRM} AND LIBDRM_FOUND AND LIBCAP_FOUND)
@@ -273,6 +284,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
     if(TARGET vibepollo_display_observer)
         install(TARGETS vibepollo_display_observer
+                RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
+    endif()
+    if(TARGET vibepollo_clipboard)
+        install(TARGETS vibepollo_clipboard
                 RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
     endif()
     if(TARGET vibepollo_screencast)
@@ -431,6 +446,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(TARGET vibepollo_display_observer)
         list(APPEND CPACK_RPM_USER_FILELIST
                 "%attr(0755,root,root) ${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibepollo-display-observer")
+    endif()
+    if(TARGET vibepollo_clipboard)
+        list(APPEND CPACK_RPM_USER_FILELIST
+                "%attr(0755,root,root) ${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibepollo-clipboard")
     endif()
     if(TARGET vibepollo_screencast)
         list(APPEND CPACK_RPM_USER_FILELIST

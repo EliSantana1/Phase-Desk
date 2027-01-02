@@ -1348,29 +1348,20 @@ namespace input {
    * @return The monitor-local touch port, or std::nullopt if dimensions are invalid.
    */
   std::optional<platf::touch_port_t> monitor_touch_port(const input::touch_port_t &touch_port, std::pair<float, float> &coords) {
-    const float monitor_logical_w = (touch_port.width * touch_port.scalar_inv) / touch_port.scalar_tpcoords;
-    const float monitor_logical_h = (touch_port.height * touch_port.scalar_inv) / touch_port.scalar_tpcoords;
-    if (monitor_logical_w <= 0.0f || monitor_logical_h <= 0.0f) {
+    const auto monitor = input::validation::normalize_touch_port({
+      touch_port.offset_x, touch_port.offset_y, touch_port.width, touch_port.height,
+      touch_port.scalar_inv, touch_port.scalar_tpcoords, touch_port.client_offsetX, touch_port.client_offsetY,
+    }, coords);
+    if (!monitor) {
       BOOST_LOG(warning) << "Ignoring touch/pen input due to invalid logical touch dimensions"sv;
       return std::nullopt;
     }
 
-    // Linux client_to_touchport() returns desktop-relative coordinates for
-    // inputtino. Windows keeps monitor-local coordinates here and applies the
-    // monitor offset when injecting the pointer.
-#ifdef __linux__
-    coords.first = (coords.first - touch_port.offset_x) / monitor_logical_w;
-    coords.second = (coords.second - touch_port.offset_y) / monitor_logical_h;
-#else
-    coords.first = coords.first / monitor_logical_w;
-    coords.second = coords.second / monitor_logical_h;
-#endif
-
     return platf::touch_port_t {
-      touch_port.offset_x,
-      touch_port.offset_y,
-      static_cast<int>(monitor_logical_w),
-      static_cast<int>(monitor_logical_h),
+      monitor->offset_x,
+      monitor->offset_y,
+      monitor->width,
+      monitor->height,
       0,
       0,
       touch_port.output_name,

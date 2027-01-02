@@ -1029,7 +1029,7 @@ void SessionMenu::runConfirmed(int button)
         return;
     }
     if (c == C_QUIT) {
-        // Cancel · Disconnect · Quit Stream
+        // Cancel · Disconnect · End Session
         if (button == 0) { render(); return; }
         close();
         session->requestEnd(button == 2);
@@ -1249,7 +1249,7 @@ QString SessionMenu::connectionDetails() const
     if (c != nullptr) {
         QReadLocker lock(&c->lock);
         name = c->name;
-        address = c->activeAddress.toString();
+        address = StreamingPreferences::shownAddress(c->activeAddress.toString());
     }
     const qint64 secs = s_SessionClock.elapsed() / 1000;
     const QString duration = QStringLiteral("%1:%2:%3").arg(secs / 3600, 2, 10, QLatin1Char('0'))
@@ -1257,7 +1257,7 @@ QString SessionMenu::connectionDetails() const
     return QObject::tr("Computer: %1\nAddress: %2\nStream: %3 · %4 FPS · %5 · %6\nConnected for: %7\nClient: Phase Desk")
             .arg(name, address, res(session->m_ActiveVideoWidth, session->m_ActiveVideoHeight))
             .arg(session->m_ActiveVideoFrameRate)
-            .arg(formatName(session->m_ActiveVideoFormat), mbps(session->m_Preferences->bitrateKbps), duration);
+            .arg(formatName(session->m_ActiveVideoFormat), mbps(session->m_StreamConfig.bitrate), duration);
 }
 
 // ── The model ───────────────────────────────────────────────────────────────────────────────
@@ -1298,7 +1298,7 @@ OverlayMenu SessionMenu::buildModel() const
     if (c != nullptr) {
         QReadLocker lock(&c->lock);
         name = c->name;
-        address = c->activeAddress.address();
+        address = StreamingPreferences::shownAddress(c->activeAddress.address());
     }
     m.title = name;
     m.subtitle = QObject::tr("%1 · %2 FPS").arg(res(session->m_ActiveVideoWidth, session->m_ActiveVideoHeight))
@@ -1416,7 +1416,7 @@ OverlayMenu SessionMenu::buildModel() const
         m.columns[1] << rm;
     }
     OverlayMenuSection sess { QObject::tr("Session"), QString(), {} };
-    OverlayMenuItem quit = item(I_S_QUIT, OverlayMenuItem::Action, QObject::tr("Quit Stream"));
+    OverlayMenuItem quit = item(I_S_QUIT, OverlayMenuItem::Action, QObject::tr("End Session"));
     quit.danger = true;
     sess.items << item(I_S_RECONNECT, OverlayMenuItem::Action, QObject::tr("Reconnect"))
                << item(I_S_DISCONNECT, OverlayMenuItem::Action, QObject::tr("Disconnect"))
@@ -1460,7 +1460,7 @@ OverlayMenu SessionMenu::buildModel() const
     const qint64 secs = s_SessionClock.elapsed() / 1000;
     info.items << item(I_INFO, OverlayMenuItem::Info, QStringLiteral("%1 · %2").arg(name, address))
                << item(I_INFO, OverlayMenuItem::Info, QObject::tr("%1 · %2").arg(formatName(session->m_ActiveVideoFormat),
-                                                                              mbps(session->m_Preferences->bitrateKbps)))
+                                                                              mbps(session->m_StreamConfig.bitrate)))
                << item(I_INFO, OverlayMenuItem::Info,
                        secs < 60 ? QObject::tr("Connected under a minute ago")
                        : secs < 3600 ? QObject::tr("Connected for %1 min").arg(secs / 60)
@@ -1524,10 +1524,13 @@ OverlayMenu SessionMenu::buildModel() const
             m.confirmDanger = true;
             break;
         case C_QUIT:
-            m.confirmTitle = QObject::tr("Quit the Stream?");
-            m.confirmBody = QObject::tr("This closes %1 on %2. Unsaved work in it may be lost. Disconnect instead to leave it running.")
-                    .arg(session->getApp().name, name);
-            m.confirmButtons = { QObject::tr("Cancel"), QObject::tr("Disconnect"), QObject::tr("Quit Stream") };
+            m.confirmTitle = QObject::tr("End the Session?");
+            // A desktop session closes nothing on the computer; an app started for it is closed.
+            m.confirmBody = isSystemApp(session->getApp().name)
+                    ? QObject::tr("This ends the session on %1. Your windows stay open there. Disconnect instead to come back to the session later.").arg(name)
+                    : QObject::tr("This closes %1 on %2. Unsaved work in it may be lost. Disconnect instead to leave it running.")
+                              .arg(session->getApp().name, name);
+            m.confirmButtons = { QObject::tr("Cancel"), QObject::tr("Disconnect"), QObject::tr("End Session") };
             m.confirmDanger = true;
             break;
         default:

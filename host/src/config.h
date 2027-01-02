@@ -491,6 +491,7 @@ namespace config {
     bool hide_tray_controls;
     bool enable_pairing;
     bool enable_discovery;
+    bool pd_list_hosts;  ///< Phase Desk: tell paired apps about the other hosts on the home network.
     bool envvar_compatibility_mode;
     std::string locale;
     int min_log_level;

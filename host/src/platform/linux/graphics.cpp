@@ -698,6 +698,18 @@ namespace egl {
 #endif
 
   std::optional<rgb_t> rgb_import_t::prepare(display_t::pointer display, gbm::device *device, const surface_descriptor_t &surface) {
+#if defined(__linux__)
+    // Without a graphics card OpenGL runs on the processor, and Mesa reads the frame through a
+    // mapping that it may also write to. A buffer that KWin hands out for reading only refuses that;
+    // Mesa says nothing and shows other memory instead of the picture. Seen in a virtual machine
+    // where the virtual display's driver was installed while KDE was running.
+    if (surface.fds[0] >= 0 && (fcntl(surface.fds[0], F_GETFL) & O_ACCMODE) == O_RDONLY && can_cpu_upload_surface(surface)) {
+      const auto *renderer = reinterpret_cast<const char *>(gl::ctx.GetString(GL_RENDERER));
+      if (renderer && (std::string_view {renderer}.starts_with("llvmpipe") || std::string_view {renderer}.starts_with("softpipe"))) {
+        return upload_source(display, surface);
+      }
+    }
+#endif
     bool context_restored = true;
     auto copy_source = [&](const auto &input) -> std::optional<rgb_t> {
 #if defined(__linux__)

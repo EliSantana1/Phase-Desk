@@ -240,15 +240,21 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
         if (event->state != SDL_PRESSED || event->repeat) {
             return;
         }
-        // Only the menu's own shortcut gets through, to close it.
+        // The menu's own shortcut closes it; the ones that end or leave the session do that here too.
         int heldMods = 0;
         if (event->keysym.mod & KMOD_CTRL)  heldMods |= ShortcutManager::SMOD_CTRL;
         if (event->keysym.mod & KMOD_ALT)   heldMods |= ShortcutManager::SMOD_ALT;
         if (event->keysym.mod & KMOD_SHIFT) heldMods |= ShortcutManager::SMOD_SHIFT;
         if (event->keysym.mod & KMOD_GUI)   heldMods |= ShortcutManager::SMOD_GUI;
         const int match = matchSpecialKeyCombo(event, heldMods);
-        if (match >= 0 && m_SpecialKeyCombos[match].keyCombo == KeyComboStreamSettings) {
-            m_SessionMenu->close();
+        if (match >= 0) {
+            const KeyCombo combo = m_SpecialKeyCombos[match].keyCombo;
+            if (combo == KeyComboStreamSettings || combo == KeyComboQuit || combo == KeyComboPause) {
+                m_SessionMenu->close();
+            }
+            if (combo == KeyComboQuit || combo == KeyComboPause) {
+                performSpecialKeyCombo(combo);
+            }
         }
         return;
     }

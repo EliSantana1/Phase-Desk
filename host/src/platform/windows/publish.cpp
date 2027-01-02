@@ -11,6 +11,12 @@
 #include <WinDNS.h>
 #include <winerror.h>
 
+// standard includes
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+
 // local includes
 #include "misc.h"
 #include "src/config.h"
@@ -87,6 +93,50 @@ extern "C" {
   } DNS_SERVICE_REGISTER_REQUEST, *PDNS_SERVICE_REGISTER_REQUEST;
 #endif
 
+#ifndef __MINGW32__
+  // Watching for other hosts (Phase Desk, platf::publish::browse below).
+  typedef VOID WINAPI
+    DNS_SERVICE_BROWSE_CALLBACK(
+      _In_ DWORD Status,
+      _In_ PVOID pQueryContext,
+      _In_ PDNS_RECORD pDnsRecord
+    );
+
+  typedef DNS_SERVICE_BROWSE_CALLBACK *PDNS_SERVICE_BROWSE_CALLBACK;
+
+  typedef struct _DNS_SERVICE_BROWSE_REQUEST {
+    ULONG Version;
+    ULONG InterfaceIndex;
+    PCWSTR QueryName;
+    union {
+      PDNS_SERVICE_BROWSE_CALLBACK pBrowseCallback;
+      PVOID pBrowseCallbackV2;
+    };
+    PVOID pQueryContext;
+  } DNS_SERVICE_BROWSE_REQUEST, *PDNS_SERVICE_BROWSE_REQUEST;
+
+  typedef VOID WINAPI
+    DNS_SERVICE_RESOLVE_COMPLETE(
+      _In_ DWORD Status,
+      _In_ PVOID pQueryContext,
+      _In_ PDNS_SERVICE_INSTANCE pInstance
+    );
+
+  typedef DNS_SERVICE_RESOLVE_COMPLETE *PDNS_SERVICE_RESOLVE_COMPLETE;
+
+  typedef struct _DNS_SERVICE_RESOLVE_REQUEST {
+    ULONG Version;
+    ULONG InterfaceIndex;
+    PWSTR QueryName;
+    PDNS_SERVICE_RESOLVE_COMPLETE pResolveCompletionCallback;
+    PVOID pQueryContext;
+  } DNS_SERVICE_RESOLVE_REQUEST, *PDNS_SERVICE_RESOLVE_REQUEST;
+#endif
+
+  _FN(_DnsServiceBrowse, DWORD, (_In_ PDNS_SERVICE_BROWSE_REQUEST pRequest, _Inout_ PDNS_SERVICE_CANCEL pCancel));
+  _FN(_DnsServiceBrowseCancel, DWORD, (_In_ PDNS_SERVICE_CANCEL pCancelHandle));
+  _FN(_DnsServiceResolve, DWORD, (_In_ PDNS_SERVICE_RESOLVE_REQUEST pRequest, _Inout_opt_ PDNS_SERVICE_CANCEL pCancel));
+  _FN(_DnsFree, VOID, (_In_ PVOID pData, _In_ DNS_FREE_TYPE FreeType));
   _FN(_DnsServiceFreeInstance, VOID, (_In_ PDNS_SERVICE_INSTANCE pInstance));
   _FN(_DnsServiceDeRegister, DWORD, (_In_ PDNS_SERVICE_REGISTER_REQUEST pRequest, _Inout_opt_ PDNS_SERVICE_CANCEL pCancel));
   _FN(_DnsServiceRegister, DWORD, (_In_ PDNS_SERVICE_REGISTER_REQUEST pRequest, _Inout_opt_ PDNS_SERVICE_CANCEL pCancel));
@@ -223,5 +273,171 @@ namespace platf::publish {
     }
 
     return std::make_unique<mdns_registration_t>();
+  }
+
+  // ---- Phase Desk: watching for other hosts (src/lan_hosts.h) ----
+  //
+  // DnsServiceBrowse reports the names of the hosts that announce themselves, DnsServiceResolve
+  // gives each one's address and port. Both are asynchronous and call back on system threads.
+  // Written from Microsoft's reference (windns.h: DnsServiceBrowse, DNS_SERVICE_BROWSE_REQUEST,
+  // DNS_SERVICE_BROWSE_CALLBACK, DnsServiceResolve, DNS_SERVICE_RESOLVE_REQUEST,
+  // DNS_SERVICE_RESOLVE_COMPLETE, DnsServiceBrowseCancel): the browse callback's records are
+  // ours to free (DnsRecordListFree, which is DnsFree with DnsFreeRecordList), the resolved
+  // instance is ours to free (DnsServiceFreeInstance), a cancel handle stays valid until the
+  // query is cancelled.
+  namespace watch {
+    std::mutex lock;
+    std::function<void(const found_host_t &)> found;  // empty once watching has stopped
+
+    void report(const found_host_t &host) {
+      std::function<void(const found_host_t &)> call;
+      {
+        std::lock_guard lg {lock};
+        call = found;
+      }
+      if (call) {
+        call(host);
+      }
+    }
+
+    /// "My\\032PC._nvstream._tcp.local" -> "My PC": the instance name without the service type,
+    /// with DNS escapes (\\DDD decimal, \\X literal) resolved.
+    std::string instance_name(std::wstring_view full) {
+      const auto type = utf_utils::from_utf8('.' + SERVICE_TYPE_DOMAIN);
+      if (full.size() > type.size() &&
+          CompareStringOrdinal(full.data() + (full.size() - type.size()), static_cast<int>(type.size()), type.data(), static_cast<int>(type.size()), TRUE) == CSTR_EQUAL) {
+        full.remove_suffix(type.size());
+      }
+      std::wstring name;
+      for (std::size_t i = 0; i < full.size(); ++i) {
+        if (full[i] == L'\\' && i + 1 < full.size()) {
+          const auto digit = [&](std::size_t at) {
+            return at < full.size() && full[at] >= L'0' && full[at] <= L'9';
+          };
+          if (digit(i + 1) && digit(i + 2) && digit(i + 3)) {
+            name += static_cast<wchar_t>((full[i + 1] - L'0') * 100 + (full[i + 2] - L'0') * 10 + (full[i + 3] - L'0'));
+            i += 3;
+          } else {
+            name += full[++i];
+          }
+        } else {
+          name += full[i];
+        }
+      }
+      return utf_utils::to_utf8(name);
+    }
+
+    struct resolve_t {
+      std::wstring name;  // the query's name has to outlive the call
+      DNS_SERVICE_CANCEL cancel {};
+    };
+
+    VOID WINAPI resolve_cb(DWORD status, PVOID context, PDNS_SERVICE_INSTANCE instance) {
+      std::unique_ptr<resolve_t> resolve {static_cast<resolve_t *>(context)};
+      if (!instance) {
+        return;
+      }
+      if (status == ERROR_SUCCESS && resolve && instance->ip4Address && instance->wPort) {
+        // IP4_ADDRESS is in network byte order: its bytes in memory are the address's parts.
+        const auto part = reinterpret_cast<const unsigned char *>(instance->ip4Address);
+        report(found_host_t {
+          instance_name(resolve->name),
+          std::format("{}.{}.{}.{}", part[0], part[1], part[2], part[3]),
+          instance->wPort,
+          false
+        });
+      }
+      _DnsServiceFreeInstance(instance);
+    }
+
+    VOID WINAPI browse_cb(DWORD status, PVOID, PDNS_RECORD records) {
+      if (!records) {
+        return;
+      }
+      // DNS-SD hands out wide-character records whatever character set this build uses.
+      for (auto record = reinterpret_cast<PDNS_RECORDW>(records); record; record = record->pNext) {
+        if (status != ERROR_SUCCESS || record->wType != DNS_TYPE_PTR || !record->Data.PTR.pNameHost) {
+          continue;
+        }
+        std::wstring full {record->Data.PTR.pNameHost};
+        if (record->dwTtl == 0) {
+          // A goodbye: the host withdrew its announcement.
+          report(found_host_t {instance_name(full), {}, 0, true});
+          continue;
+        }
+        auto resolve = std::make_unique<resolve_t>();
+        resolve->name = std::move(full);
+        DNS_SERVICE_RESOLVE_REQUEST request {};
+        request.Version = DNS_QUERY_REQUEST_VERSION1;
+        request.InterfaceIndex = 0;
+        request.QueryName = resolve->name.data();
+        request.pResolveCompletionCallback = resolve_cb;
+        request.pQueryContext = resolve.get();
+        if (_DnsServiceResolve(&request, &resolve->cancel) == DNS_REQUEST_PENDING) {
+          resolve.release();  // resolve_cb owns it now
+        }
+      }
+      _DnsFree(records, DnsFreeRecordList);
+    }
+
+    class deinit_t: public ::platf::deinit_t {
+    public:
+      std::wstring query;
+      DNS_SERVICE_BROWSE_REQUEST request {};
+      DNS_SERVICE_CANCEL cancel {};
+      bool running = false;
+
+      ~deinit_t() override {
+        {
+          std::lock_guard lg {lock};
+          found = nullptr;
+        }
+        if (running) {
+          _DnsServiceBrowseCancel(&cancel);
+        }
+      }
+    };
+  }  // namespace watch
+
+  std::unique_ptr<::platf::deinit_t> browse(std::function<void(const found_host_t &)> found) {
+    if (!found) {
+      return nullptr;
+    }
+    HMODULE handle = LoadLibrary("dnsapi.dll");
+    if (!handle) {
+      return nullptr;
+    }
+    _DnsServiceBrowse = (_DnsServiceBrowse_fn) GetProcAddress(handle, "DnsServiceBrowse");
+    _DnsServiceBrowseCancel = (_DnsServiceBrowseCancel_fn) GetProcAddress(handle, "DnsServiceBrowseCancel");
+    _DnsServiceResolve = (_DnsServiceResolve_fn) GetProcAddress(handle, "DnsServiceResolve");
+    _DnsFree = (_DnsFree_fn) GetProcAddress(handle, "DnsFree");
+    _DnsServiceFreeInstance = (_DnsServiceFreeInstance_fn) GetProcAddress(handle, "DnsServiceFreeInstance");
+    if (!(_DnsServiceBrowse && _DnsServiceBrowseCancel && _DnsServiceResolve && _DnsFree && _DnsServiceFreeInstance)) {
+      BOOST_LOG(info) << "Watching for other hosts is not available in dnsapi.dll"sv;
+      FreeLibrary(handle);
+      return nullptr;
+    }
+
+    auto watcher = std::make_unique<watch::deinit_t>();
+    watcher->query = utf_utils::from_utf8(SERVICE_TYPE_DOMAIN);
+    {
+      std::lock_guard lg {watch::lock};
+      watch::found = std::move(found);
+    }
+    watcher->request.Version = DNS_QUERY_REQUEST_VERSION1;
+    watcher->request.InterfaceIndex = 0;
+    watcher->request.QueryName = watcher->query.c_str();
+    watcher->request.pBrowseCallback = watch::browse_cb;
+    watcher->request.pQueryContext = nullptr;
+
+    const auto status = _DnsServiceBrowse(&watcher->request, &watcher->cancel);
+    if (status != DNS_REQUEST_PENDING) {
+      print_status("DnsServiceBrowse()"sv, status);
+      std::lock_guard lg {watch::lock};
+      watch::found = nullptr;
+      return nullptr;
+    }
+    watcher->running = true;
+    return watcher;
   }
 }  // namespace platf::publish

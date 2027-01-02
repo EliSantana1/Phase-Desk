@@ -2809,7 +2809,8 @@ namespace platf {
       }
       if (candidates.size() > 1) {
         std::erase_if(candidates, [&](const auto *candidate) {
-          return candidate->viewport.width != output.width || candidate->viewport.height != output.height;
+          // The connector's own size; KScreen's is turned with the screen.
+          return std::minmax(candidate->viewport.width, candidate->viewport.height) != std::minmax(output.width, output.height);
         });
       }
       if (candidates.size() != 1) {

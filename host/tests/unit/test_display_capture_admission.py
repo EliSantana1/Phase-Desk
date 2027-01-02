@@ -143,6 +143,7 @@ struct Tree {
 };
 '''
 for name, block in (("launch", launch_block), ("resume", resume_block)):
+    program += "template<class T> void rescale_new_virtual_display_after_setup(const T &) {}\n" if "rescale_new" not in program else ""
     program += f"void {name}_startup(display_helper_integration::Session *launch_session) {{\n"
     program += r'''
   Tree tree;

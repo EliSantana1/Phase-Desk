@@ -71,7 +71,7 @@ struct OverlayMenuItem {
     QString value;                             // a choice's current value
     QString hint;                              // dim text at the right, e.g. a key combination
     bool on = false;                           // a toggle's state
-    bool danger = false;                       // drawn in red (Quit Stream)
+    bool danger = false;                       // drawn in red (End Session)
     bool dimmed = false;                       // unavailable now
     bool focused = false;                      // the keyboard / controller selection
     bool hovered = false;                      // under the pointer
@@ -99,7 +99,7 @@ struct OverlayMenu {
     QString confirmTitle;
     QString confirmBody;
     QStringList confirmButtons;                // left to right; the last one is the action
-    bool confirmDanger = false;                // the action in red (Quit Stream), else the accent
+    bool confirmDanger = false;                // the action in red (End Session), else the accent
     int confirmFocused = -1;
     int confirmHovered = -1;
     double textScale = 1.0;                    // the user's menu text size

@@ -889,6 +889,7 @@ namespace display_helper_integration {
     ++apply_calls; apply_deadline = deadline; return true;
   }
 }
+void rescale_new_virtual_display_after_setup(const rtsp_stream::launch_session_t &) {}
 void prepare_virtual_display_for_session(
   const std::shared_ptr<rtsp_stream::launch_session_t> &,
   audio::display_change_hold_t &, bool, bool,

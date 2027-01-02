@@ -66,16 +66,17 @@ struct Context { int active=-1, uploads=0, width=0; std::vector<std::array<std::
  }
 }; Context ctx;
 }
+using GLuint=unsigned;
 namespace platf { struct img_t {virtual ~img_t()=default;}; }
 namespace egl {
 struct img_descriptor_t: platf::img_t { using gamma_lut_t=std::vector<std::array<std::uint16_t,3>>; std::shared_ptr<const gamma_lut_t> crtc_gamma_lut; std::uint64_t crtc_gamma_lut_serial=0, sequence=0; int sd=0; bool borrowed_dmabuf=false; };
 struct R { std::array<int,1> tex{42}; }; using rgb_t=std::shared_ptr<R>;
 rgb_t create_blank(platf::img_t&) { return std::make_shared<R>(); }
 bool fail_import=false, upload_success=false;
-struct rgb_import_t {
- std::optional<rgb_t> prepare(int, int, int) {
+struct source_cache_t {
+ std::optional<GLuint> acquire(int, int) {
    if (fail_import && !upload_success) return {};
-   return std::make_shared<R>();
+   return 42;
  }
 };
 struct sws_t { std::array<int,1> output_lut{99}; std::uint64_t output_lut_serial=std::numeric_limits<std::uint64_t>::max(); int loads=0, conversions=0, uploads_at_convert=0;
@@ -83,7 +84,7 @@ struct sws_t { std::array<int,1> output_lut{99}; std::uint64_t output_lut_serial
  void load_vram(img_descriptor_t&,int,int,int){++loads;} void convert(int){++conversions; uploads_at_convert=gl::ctx.uploads; gl::ctx.read_pending=true;}
 }; }
 struct Target {int buf=0;}; struct Display {int get(){return 0;}};
-struct VA { egl::sws_t sws; std::shared_ptr<Target> nv12=std::make_shared<Target>(); std::uint64_t sequence=0; egl::rgb_import_t rgb_import; egl::rgb_t rgb; Display display, gbm; int offset_x=0,offset_y=0;
+struct VA { egl::sws_t sws; std::shared_ptr<Target> nv12=std::make_shared<Target>(); std::uint64_t sequence=0; egl::source_cache_t sources; egl::rgb_t blank; GLuint source_texture=0; Display display; int offset_x=0,offset_y=0;
  int convert(platf::img_t &img) CONVERT_BODY
 };
 int main(){

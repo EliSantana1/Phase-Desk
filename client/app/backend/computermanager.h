@@ -269,6 +269,13 @@ public:
 
     void addNewHost(NvAddress address, bool mdns, QString name = QString(), NvAddress mdnsIpv6Address = NvAddress());
 
+    // Phase Desk: a paired host lists the other hosts on its home network (NvComputer::pdHosts).
+    // Known ones get the listed addresses added to the ones remembered for them; an unknown one
+    // is asked directly at each listed address and, when the computer with that id answers,
+    // added as a computer that is not paired.
+    void pdConsiderListedHosts(const QSharedPointer<NvComputer>& computer);
+    void pdAddListedHost(NvAddress address, QString name, QString expectedId, QStringList listedAddresses);
+
     QString generatePinString();
 
     void pairHost(QSharedPointer<NvComputer> computer, QString pin);
@@ -334,6 +341,8 @@ private:
     // all of them are remembered, so the local one is known even when another answered first.
     QHash<QString, QStringList> m_PdMdnsAddrs;
     QMutex m_PdMdnsLock;
+    QMutex m_PdListedLock;
+    QHash<QString, qint64> m_PdListedTried;   // listed id (upper case) -> when it was last asked
 public:
     QStringList pdMdnsAddresses(const QString& mdnsName)
     {

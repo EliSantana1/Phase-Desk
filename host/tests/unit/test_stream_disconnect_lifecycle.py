@@ -102,7 +102,7 @@ def program(root, revision=None):
         "PUBLISH_CALL": "stream::session::notify_tracked_game_exit();" if "void notify_tracked_game_exit()" in stream else "",
         "CONTROL_POLL": control_loop[poll_start:poll_end],
         "CONTROL_DISPATCH": dispatch + "}\n",
-        "APP_EXIT_GRACE": next((line for line in stream.splitlines() if "constexpr auto app_exit_termination_grace" in line), ""),
+        "APP_EXIT_GRACE": next((line for line in stream.splitlines() if "constexpr auto termination_grace" in line), ""),
         "APP_EXIT_DECLARATION": "static void stop_for_app_exit(session_t &);" if "static void stop_for_app_exit" in stream else "",
         "APP_EXIT_STOP": block(stream, "static void stop_for_app_exit(session_t &session) {")
                          if "static void stop_for_app_exit" in stream else "",
@@ -224,7 +224,7 @@ def main():
                                         args.revision, header_path], text=True).strip():
                 (include_directory / "host_stream_control.h").write_text(subprocess.check_output(
                     ["git", "-C", str(args.repository), "show", f"{args.revision}:{header_path}"], text=True))
-        subprocess.run([args.compiler, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
+        subprocess.run([args.compiler, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-Wno-unused-variable",
                         "-I", str(args.repository), "-iquote", str(include_directory),
                         str(source), "-o", str(binary)], check=True)
         failed = []

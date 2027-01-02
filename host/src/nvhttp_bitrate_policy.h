@@ -28,14 +28,14 @@ namespace nvhttp::bitrate_policy {
       message << "Permission SetBitrate denied for client [" << client->name
               << "]: it lacks the \"View stream\" permission (current permission mask 0x"
               << std::hex << static_cast<uint32_t>(client->perm) << std::dec
-              << "). Grant it in the Web UI under Client Management.";
+              << "). Allow it in the Web UI under Devices.";
     } else {
       message << "Permission SetBitrate denied: HTTPS client certificate not recognized. The device may need to be re-paired.";
     }
     log_denied(message.str());
     tree.put("root.bitrate", 0);
     tree.put("root.<xmlattr>.status_code", 403);
-    tree.put("root.<xmlattr>.status_message", client ? "Permission denied: this device lacks the \"View stream\" permission. Enable it on the host in the Phase Desk Host Web UI under Client Management." : "Permission denied: this device's certificate is not recognized by the host. Unpair and pair this device again.");
+    tree.put("root.<xmlattr>.status_message", client ? "Permission denied: this device lacks the \"View stream\" permission. Allow it on that computer: Phase Desk Host's page, Devices, Edit device." : "Permission denied: this device's certificate is not recognized by the host. Unpair and pair this device again.");
     return false;
   }
 

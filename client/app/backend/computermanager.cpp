@@ -24,6 +24,9 @@
 #include <QSslCertificate>
 #include <QSslError>
 #include <QUrl>
+#include <QDateTime>
+#include <QHostAddress>
+#include <QRegularExpression>
 
 #include <algorithm>
 #include <utility>
@@ -349,10 +352,19 @@ private:
             // Put to sleep by this client (NvComputer::heldAsleep): not one packet until Wake.
             // A serverinfo poll is a TCP connection, and its SYN is exactly what a sleeping NIC
             // with "wake on pattern match" wakes up for. The host is shown offline meanwhile.
-            bool held;
+            // Nor is the computer this runs on, which an older saved list can hold under an id it
+            // no longer has: it is never shown, and every poll logged "Found unexpected PC".
+            bool held, self;
             {
                 QReadLocker lock(&m_Computer->lock);
                 held = m_Computer->heldAsleep;
+                self = m_Computer->isThisComputer();
+            }
+            if (self) {
+                for (int i = 0; i < 30 && !isInterruptionRequested(); i++) {
+                    QThread::msleep(100);
+                }
+                continue;
             }
             if (held) {
                 if (m_Computer->state != NvComputer::CS_OFFLINE) {
@@ -1066,6 +1078,9 @@ void ComputerManager::handleComputerStateChanged(QSharedPointer<NvComputer> comp
 
     // Save updates to this host
     saveHost(computer);
+
+    // Phase Desk: the other hosts a paired host sees at home
+    pdConsiderListedHosts(computer);
 }
 
 void ComputerManager::handleQuitAppCompleted(QSharedPointer<NvComputer> computer, QString error)
@@ -1473,6 +1488,15 @@ public:
                 this, &PendingAddTask::handleAboutToQuit);
     }
 
+    // Phase Desk: this address comes from a paired host's list of the other hosts at home
+    // (PdHosts). Quiet like an announced host; only the computer with the listed id is added.
+    void setListed(const QString& expectedId, const QStringList& listedAddresses)
+    {
+        m_Listed = true;
+        m_ExpectedId = expectedId;
+        m_ListedAddresses = listedAddresses;
+    }
+
 signals:
     void computerAddCompleted(QVariant success, QVariant detectedPortBlocking);
     void thisComputerRefused();
@@ -1539,7 +1563,10 @@ private:
         // Use the placeholder UID for the initial poll, then we'll switch to the real one if it's not GFE
         NvHTTP http(m_Address, 0, QSslCertificate(), false);
 
-        if (m_Mdns) {
+        if (m_Listed) {
+            qInfo() << "Asking PC" << m_Name << "listed by a paired host, at" << m_Address.toString();
+        }
+        else if (m_Mdns) {
             if (m_MdnsIpv6Address.isNull()) {
                 qInfo() << "Processing new PC" << m_Name << "from mDNS with local address" << m_Address.toString();
             }
@@ -1566,7 +1593,19 @@ private:
         // Create initial newComputer using HTTP serverinfo. Its identity is filled in below,
         // once it has been verified.
         QSharedPointer<NvComputer> newComputer = QSharedPointer<NvComputer>::create(http, serverInfo);
-        if (m_Mdns) {
+        if (m_Listed) {
+            // Only the computer the paired host named: whatever else answers there is not added.
+            if (newComputer->legacyUniqueId.compare(m_ExpectedId, Qt::CaseInsensitive) != 0) {
+                qInfo() << "Listed PC" << m_Name << "at" << m_Address.toString()
+                        << "answered as another computer (" << newComputer->legacyUniqueId << "); not added";
+                return;
+            }
+            // Its other listed addresses are remembered with it (its other networks).
+            for (const QString& s : std::as_const(m_ListedAddresses)) {
+                if (!newComputer->seenAddresses.contains(s)) newComputer->seenAddresses.append(s);
+            }
+        }
+        else if (m_Mdns) {
             // Phase Desk: every address the host announced, so its local one is known even
             // when another network answered first.
             for (const QString& s : m_ComputerManager->pdMdnsAddresses(m_Name)) {
@@ -1676,7 +1715,22 @@ private:
         }
 
         // Update addresses depending on the context
-        if (m_Mdns) {
+        if (m_Listed) {
+            // A listed host can answer on the home network or on a VPN: only an address on one of
+            // this computer's own local networks becomes the local address, a Tailscale-range one
+            // goes to the Tailscale slot, and every other one stays among the remembered addresses.
+            if (http.address() == m_Address) {
+                if (m_Address.isTailscaleRange()) {
+                    if (newComputer->tailscaleAddress.isNull()) {
+                        newComputer->tailscaleAddress = m_Address;
+                    }
+                }
+                else if (!m_Address.isLoopback() && PdNetwork::classify(m_Address.address()) == PdNetwork::Local) {
+                    newComputer->localAddress = m_Address;
+                }
+            }
+        }
+        else if (m_Mdns) {
             // Only update local address if we actually reached the PC via this address.
             // If we reached it via the IPv6 address after the local address failed,
             // don't store the non-working local address.
@@ -1784,7 +1838,7 @@ private:
                                   << " name=" << newComputer->name
                                   << " host-reported-id=" << newComputer->legacyUniqueId
                                   << " via=" << m_Address.toString()
-                                  << (m_Mdns ? " [mdns]" : " [manual]")
+                                  << (m_Listed ? " [listed by a paired host]" : m_Mdns ? " [mdns]" : " [manual]")
                                   << " local=" << newComputer->localAddress.toString()
                                   << " tailscale=" << newComputer->tailscaleAddress.toString();
 
@@ -1837,6 +1891,9 @@ private:
     NvAddress m_MdnsIpv6Address;
     bool m_Mdns;
     bool m_AboutToQuit;
+    bool m_Listed = false;
+    QString m_ExpectedId;
+    QStringList m_ListedAddresses;
 };
 
 void ComputerManager::addNewHost(NvAddress address, bool mdns, QString name, NvAddress mdnsIpv6Address)
@@ -1845,6 +1902,148 @@ void ComputerManager::addNewHost(NvAddress address, bool mdns, QString name, NvA
     // UI while waiting for serverinfo query to complete
     PendingAddTask* addTask = new PendingAddTask(this, name, address, mdnsIpv6Address, mdns);
     QThreadPool::globalInstance()->start(addTask);
+}
+
+void ComputerManager::pdAddListedHost(NvAddress address, QString name, QString expectedId, QStringList listedAddresses)
+{
+    // As an announced host: nothing is shown when it does not answer from here.
+    PendingAddTask* addTask = new PendingAddTask(this, name, address, NvAddress(), true);
+    addTask->setListed(expectedId, listedAddresses);
+    QThreadPool::globalInstance()->start(addTask);
+}
+
+namespace {
+struct PdListedHost {
+    QString name;
+    QString id;
+    quint16 port = 0;
+    QStringList addresses;
+};
+
+// "NAME|ID|PORT|ADDR,ADDR;NAME|ID|PORT|ADDR" (host/src/lan_hosts_text.h). Anything that is not
+// exactly that is left out: the text comes from another computer.
+QVector<PdListedHost> pdParseListedHosts(const QString& text)
+{
+    static const QRegularExpression idShape(QStringLiteral("^[0-9A-Fa-f-]{8,64}$"));
+    QVector<PdListedHost> out;
+    if (text.size() > 8192) {
+        return out;
+    }
+    const QStringList entries = text.split(';', Qt::SkipEmptyParts);
+    for (const QString& entry : entries) {
+        const QStringList parts = entry.split('|');
+        if (parts.size() != 4 || !idShape.match(parts[1]).hasMatch()) {
+            continue;
+        }
+        bool portOk = false;
+        const uint port = parts[2].toUInt(&portOk);
+        if (!portOk || port == 0 || port > 65535) {
+            continue;
+        }
+        PdListedHost host;
+        host.name = QUrl::fromPercentEncoding(parts[0].toUtf8()).left(96);
+        host.id = parts[1];
+        host.port = static_cast<quint16>(port);
+        const QStringList addresses = parts[3].split(',', Qt::SkipEmptyParts);
+        for (const QString& part : addresses) {
+            QHostAddress a;
+            if (!a.setAddress(part) || a.protocol() != QAbstractSocket::IPv4Protocol || a.toString() != part) continue;
+            if (!PdNetwork::isPrivateV4(a) || a.isInSubnet(QHostAddress("169.254.0.0"), 16)) continue;
+            if (!host.addresses.contains(part)) host.addresses.append(part);
+            if (host.addresses.size() >= 8) break;
+        }
+        if (host.addresses.isEmpty()) {
+            continue;
+        }
+        out.append(host);
+        if (out.size() >= 16) break;
+    }
+    return out;
+}
+}
+
+void ComputerManager::pdConsiderListedHosts(const QSharedPointer<NvComputer>& computer)
+{
+    QString text;
+    QString listedBy;
+    {
+        QReadLocker lock(&computer->lock);
+        if (computer->pairState != NvComputer::PS_PAIRED || computer->state != NvComputer::CS_ONLINE) {
+            return;
+        }
+        text = computer->pdHosts;
+        listedBy = computer->name;
+    }
+    if (text.isEmpty()) {
+        return;
+    }
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const QVector<PdListedHost> listed = pdParseListedHosts(text);
+    for (const PdListedHost& host : listed) {
+        QStringList withPort;
+        for (const QString& a : host.addresses) {
+            withPort.append(a + ":" + QString::number(host.port));
+        }
+
+        // Known already? By the id the host reports for itself.
+        QSharedPointer<NvComputer> known;
+        {
+            QReadLocker lock(&m_Lock);
+            for (const QSharedPointer<NvComputer>& c : std::as_const(m_KnownHosts)) {
+                QReadLocker computerLock(&c->lock);
+                if (c->legacyUniqueId.compare(host.id, Qt::CaseInsensitive) == 0 ||
+                        c->uuid.compare(host.id, Qt::CaseInsensitive) == 0) {
+                    known = c;
+                    break;
+                }
+            }
+        }
+
+        if (known) {
+            // Its other networks, next to the addresses it was reached at.
+            bool changed = false;
+            {
+                QWriteLocker computerLock(&known->lock);
+                for (const QString& s : std::as_const(withPort)) {
+                    if (!known->seenAddresses.contains(s)) {
+                        known->seenAddresses.append(s);
+                        changed = true;
+                    }
+                }
+                for (const QString& a : host.addresses) {
+                    const NvAddress addr(a, host.port);
+                    if (addr.isTailscaleRange() && known->tailscaleAddress.isNull()) {
+                        known->tailscaleAddress = addr;
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) {
+                qInfo() << "PC" << host.name << "is listed by" << listedBy << "with" << host.addresses.join(",");
+                saveHost(known);
+            }
+            continue;
+        }
+
+        // Not known: ask it directly, at most once a minute.
+        {
+            QMutexLocker lock(&m_PdListedLock);
+            const QString key = host.id.toUpper();
+            if (now - m_PdListedTried.value(key, 0) < 60000) {
+                continue;
+            }
+            m_PdListedTried[key] = now;
+        }
+        qInfo() << "PC" << host.name << "is listed by" << listedBy << "and not known here; asking it at"
+                << host.addresses.join(",");
+        for (const QString& a : host.addresses) {
+            if (PdNetwork::isOwnHost(a)) {
+                continue;   // this computer's own host
+            }
+            pdAddListedHost(NvAddress(a, host.port), host.name, host.id, withPort);
+        }
+    }
 }
 
 bool ComputerManager::setTailscaleAddress(QString uuid, QString tailscaleIp)

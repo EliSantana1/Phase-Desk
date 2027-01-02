@@ -344,7 +344,7 @@ printf 'An existing Hyprland KMS policy checks Hyprland/UWSM instead of Plasma.\
   do_print_next_steps > "$workdir/package-steps"
   grep -F '2. Log in as the configured desktop user' "$workdir/package-steps"
   grep -F "'Hyprland (uwsm-managed)' in SDDM" "$workdir/package-steps"
-  grep -F '3. Open https://localhost:47990' "$workdir/package-steps"
+  grep -F '3. Open "Phase Desk Host" from the application menu' "$workdir/package-steps"
   if grep -F 'Pairing works at the login screen' "$workdir/package-steps"; then exit 1; fi
 )
 

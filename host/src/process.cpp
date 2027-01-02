@@ -1066,6 +1066,7 @@ namespace proc {
       _app_launch_time(other._app_launch_time),
       _active_client_uuid(std::move(other._active_client_uuid)),
       _active_client_vdd_identity_token(other._active_client_vdd_identity_token),
+      _session_display_virtual(other._session_display_virtual),
       placebo(other.placebo),
       _app_focus(std::move(other._app_focus)),
       _steam_big_picture(std::move(other._steam_big_picture)),
@@ -1117,6 +1118,7 @@ namespace proc {
       _app_launch_time = other._app_launch_time;
       _active_client_uuid = std::move(other._active_client_uuid);
       _active_client_vdd_identity_token = other._active_client_vdd_identity_token;
+      _session_display_virtual = other._session_display_virtual;
       placebo = other.placebo;
       _app_focus = std::move(other._app_focus);
       _steam_big_picture = std::move(other._steam_big_picture);
@@ -1489,6 +1491,7 @@ namespace proc {
     _launch_session = launch_session;
     _active_client_uuid = launch_session ? launch_session->client_uuid : std::string();
     _active_client_vdd_identity_token = launch_session ? launch_session->normal_vdd_identity_token : 0;
+    _session_display_virtual = launch_session && launch_session->virtual_display;
     allow_client_commands = app.allow_client_commands;
     launch_session->gen1_framegen_fix = _app.gen1_framegen_fix;
     launch_session->gen2_framegen_fix = _app.gen2_framegen_fix;
@@ -3663,6 +3666,7 @@ namespace proc {
 
     _active_client_uuid.clear();
     _active_client_vdd_identity_token = 0;
+    _session_display_virtual = false;
     _app_launch_time = {};
     _app_id = -1;
 #ifdef _WIN32
@@ -3722,7 +3726,13 @@ namespace proc {
     guard.client_uuid = guard.has_active_app ? _active_client_uuid : std::string();
     guard.normal_vdd_identity_token = guard.has_active_app ? _active_client_vdd_identity_token : 0;
     guard.launch_started_at = _app_launch_time;
+    guard.virtual_display = guard.has_active_app && _session_display_virtual;
     return guard;
+  }
+
+  void proc_t::note_session_display(const bool virtual_display) {
+    std::scoped_lock lk(_apps_mutex);
+    if (_app_id > 0) _session_display_virtual = virtual_display;
   }
 
   std::vector<ctx_t> proc_t::get_apps() const {

@@ -387,6 +387,26 @@ namespace platf {
     return info;
   }
 
+  std::vector<std::string> get_local_addresses() {
+    std::vector<std::string> out;
+    adapteraddrs_t info = get_adapteraddrs();
+    for (auto adapter_pos = info.get(); adapter_pos != nullptr; adapter_pos = adapter_pos->Next) {
+      if (adapter_pos->OperStatus != IfOperStatusUp || adapter_pos->IfType == IF_TYPE_SOFTWARE_LOOPBACK) {
+        continue;
+      }
+      for (auto addr_pos = adapter_pos->FirstUnicastAddress; addr_pos != nullptr; addr_pos = addr_pos->Next) {
+        if (!addr_pos->Address.lpSockaddr || addr_pos->Address.lpSockaddr->sa_family != AF_INET) {
+          continue;
+        }
+        auto text = from_sockaddr(addr_pos->Address.lpSockaddr);
+        if (std::find(out.begin(), out.end(), text) == out.end()) {
+          out.emplace_back(std::move(text));
+        }
+      }
+    }
+    return out;
+  }
+
   std::string get_mac_address(const std::string_view &address) {
     adapteraddrs_t info = get_adapteraddrs();
     for (auto adapter_pos = info.get(); adapter_pos != nullptr; adapter_pos = adapter_pos->Next) {

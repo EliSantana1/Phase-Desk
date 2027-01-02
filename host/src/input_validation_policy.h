@@ -66,6 +66,8 @@ namespace input::validation {
     int height = 0;
     float scalar_inv = 0.0f;
     float scalar_tpcoords = 0.0f;
+    float client_offset_x = 0.0f;  ///< Black bar at each side of the picture, stream pixels.
+    float client_offset_y = 0.0f;
   };
 
   struct normalized_touch_port_t {

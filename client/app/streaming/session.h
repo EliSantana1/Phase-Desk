@@ -167,8 +167,16 @@ public:
     // The session shows a display the host makes for it: its own virtual display, or a Remote
     // Monitor. The Host scaling setting applies to such a display.
     bool usesHostMadeDisplay() const {
-        return m_PdVirtualDisplay == 1
-            || hostControlKind(m_App.id, m_App.uuid, m_App.name) == HostControl::RemoteMonitor;
+        // The host's own "Virtual Display" entry makes one too: without it that session kept the
+        // scaling of an earlier one.
+        const HostControl kind = hostControlKind(m_App.id, m_App.uuid, m_App.name);
+        return m_PdVirtualDisplay == 1 || kind == HostControl::RemoteMonitor || kind == HostControl::VirtualDisplay;
+    }
+    // Started from a command line or shortcut that names no display: the host decides, and may
+    // make one. It is told the scaling then too (without it, it takes an earlier session's).
+    bool mayGetHostMadeDisplay() const {
+        return usesHostMadeDisplay() ||
+               (m_PdVirtualDisplay < 0 && hostControlKind(m_App.id, m_App.uuid, m_App.name) == HostControl::None);
     }
     // The codecs the host can stream for this session (ServerCodecModeSupport bits). A Desktop
     // session on a host with two GPUs is encoded by the GPU of the host's screen, which the

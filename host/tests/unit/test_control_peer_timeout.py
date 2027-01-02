@@ -55,7 +55,7 @@ iterate = between(stream, "  void control_server_t::iterate(", "  namespace fec 
 stop_reason = between(stream, "  enum class stop_reason_e {", "  struct session_t {")
 stop = between(stream, "    static void request_stop(session_t &session,", "    void graceful_stop(session_t &session)")
 stop += function(stream, "    void graceful_stop(session_t &session)")
-reap = between(stream, "          if (now > session->pingTimeout", "          // Remember if we have a session")
+reap = between(stream, "          // The capture's own shutdown can stop the session before the video thread records", "          // Remember if we have a session")
 
 program = r'''
 #include <cassert>
@@ -168,7 +168,7 @@ struct session_t {
   remote_session::role_e remote_role = remote_session::role_e::game;
   std::string device_uuid;
   std::uint64_t remote_role_generation = 0;
-  struct { ENetPeer *peer = nullptr; std::uint32_t enet_recv_baseline = 0; std::string expected_peer_address; } control;
+  struct { ENetPeer *peer = nullptr; std::uint32_t enet_recv_baseline = 0; std::string expected_peer_address; std::optional<std::chrono::steady_clock::time_point> termination_deadline; } control;
   struct { int controlProtocolType = 0; } config;
   int input = 0;
   std::shared_ptr<event_t> shutdown_event = std::make_shared<event_t>();
@@ -181,7 +181,7 @@ namespace session {
 struct decoded_t { std::uint16_t type; std::string_view payload; };
 std::optional<decoded_t> decode_control_packet(std::string_view bytes) { return decoded_t {1, bytes}; }
 constexpr std::uint32_t encoder_failed_reason = 0x800e9403;
-void send_termination(session_t *, std::uint32_t = 0x80030023) { ++termination_sends; }
+bool send_termination(session_t *, std::uint32_t = 0x80030023) { ++termination_sends; return true; }
 struct control_server_t {
   void flush() { ++control_flushes; }
   std::unique_ptr<host_t> _host = std::make_unique<host_t>();
@@ -195,6 +195,8 @@ struct control_server_t {
 };
 ''' + iterate + r'''
 void reap_sessions(control_server_t *server, std::chrono::steady_clock::time_point now) {
+  constexpr auto termination_grace = std::chrono::seconds(1);
+  [[maybe_unused]] bool has_game_session_pending_or_draining = false;
   for (auto pos = server->_sessions->begin(); pos != server->_sessions->end();) {
     auto session = *pos;
 ''' + reap + r'''
@@ -378,7 +380,13 @@ int main() {
     assert(graceful.stop_reason == stream::stop_reason_e::graceful);
     stream::session::stop(graceful);
     assert(graceful.stop_reason == stream::stop_reason_e::graceful);
-    stream::reap_sessions(&graceful_server, std::chrono::steady_clock::now());
+    // The word about a graceful end goes out first; the connection goes after the app had
+    // a moment to read it, or has gone by itself.
+    const auto stopped = std::chrono::steady_clock::now();
+    stream::reap_sessions(&graceful_server, stopped);
+    assert(termination_sends == 1 && control_flushes == 1);
+    assert(graceful_peer.connected && !graceful.controlEnd.value);
+    stream::reap_sessions(&graceful_server, stopped + 1s);
     assert(termination_sends == 1 && control_flushes == 1);
     assert(!graceful_peer.connected && graceful.controlEnd.value);
   }

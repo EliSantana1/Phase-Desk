@@ -13,6 +13,7 @@
 #include "dpms.h"
 #include "plasma-window-management.h"
 #include "wlr-foreign-toplevel-management-unstable-v1.h"
+#include "xdg-output-unstable-v1.h"
 
 #define MAX_OUTPUTS 64
 #define MAX_OUTPUT_NAME 127
@@ -23,6 +24,7 @@ struct observed_output {
   struct wl_list link;
   struct wl_output *output;
   struct org_kde_kwin_dpms *dpms;
+  struct zxdg_output_v1 *logical;
   char *name;
   unsigned mode;
   bool mode_known;
@@ -30,12 +32,14 @@ struct observed_output {
   bool support_known;
   bool layout_changed;
   int32_t x, y, width, height, refresh, scale, transform;
+  int32_t logical_x, logical_y, logical_width, logical_height;
 };
 
 struct observer {
   struct wl_display *display;
   struct wl_registry *registry;
   struct org_kde_kwin_dpms_manager *manager;
+  struct zxdg_output_manager_v1 *logical_manager;
   struct wl_list outputs;
   unsigned output_count;
   bool failed;
@@ -112,6 +116,43 @@ static void output_scale(void *data, struct wl_output *output, int32_t factor) {
   observed->scale = factor;
 }
 
+// wl_output only tells whole scale factors (125 % and 150 % both as 2); the size on the
+// desktop shows every change of scaling. wl_output's "done" closes these events too.
+static void logical_position(void *data, struct zxdg_output_v1 *logical, int32_t x, int32_t y) {
+  (void) logical;
+  struct observed_output *observed = data;
+  observed->layout_changed |= observed->logical_x != x || observed->logical_y != y;
+  observed->logical_x = x; observed->logical_y = y;
+}
+
+static void logical_size(void *data, struct zxdg_output_v1 *logical, int32_t width, int32_t height) {
+  (void) logical;
+  struct observed_output *observed = data;
+  observed->layout_changed |= observed->logical_width != width || observed->logical_height != height;
+  observed->logical_width = width; observed->logical_height = height;
+}
+
+static void logical_done(void *data, struct zxdg_output_v1 *logical) { (void) data; (void) logical; }
+static void logical_text(void *data, struct zxdg_output_v1 *logical, const char *text) {
+  (void) data; (void) logical; (void) text;
+}
+
+static const struct zxdg_output_v1_listener logical_listener = {
+  .logical_position = logical_position,
+  .logical_size = logical_size,
+  .done = logical_done,
+  .name = logical_text,
+  .description = logical_text,
+};
+
+static void attach_logical(struct observer *observer, struct observed_output *output) {
+  if (!observer->watch || !observer->logical_manager || !output->output || output->logical) return;
+  output->logical = zxdg_output_manager_v1_get_xdg_output(observer->logical_manager, output->output);
+  if (!output->logical || zxdg_output_v1_add_listener(output->logical, &logical_listener, output)) {
+    observer->failed = true;
+  }
+}
+
 static void attach_dpms(struct observer *observer, struct observed_output *output) {
   if (!observer->manager || !output->output || output->dpms) return;
   output->dpms = org_kde_kwin_dpms_manager_get(observer->manager, output->output);
@@ -158,6 +199,13 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
     wl_list_for_each(output, &observer->outputs, link) attach_dpms(observer, output);
     return;
   }
+  if (!strcmp(interface, zxdg_output_manager_v1_interface.name) && version >= 3 && !observer->logical_manager) {
+    observer->logical_manager = wl_registry_bind(registry, name, &zxdg_output_manager_v1_interface, 3);
+    if (!observer->logical_manager) observer->failed = true;
+    struct observed_output *output;
+    wl_list_for_each(output, &observer->outputs, link) attach_logical(observer, output);
+    return;
+  }
   if (strcmp(interface, wl_output_interface.name) || version < 4) return;
   if (observer->output_count >= MAX_OUTPUTS) {
     observer->failed = true;
@@ -179,6 +227,7 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
     return;
   }
   attach_dpms(observer, output);
+  attach_logical(observer, output);
 }
 
 static void registry_remove(void *data, struct wl_registry *registry, uint32_t name) {
@@ -192,6 +241,7 @@ static void registry_remove(void *data, struct wl_registry *registry, uint32_t n
     }
     wl_list_remove(&output->link);
     if (output->dpms) org_kde_kwin_dpms_release(output->dpms);
+    if (output->logical) zxdg_output_v1_destroy(output->logical);
     if (output->output) wl_output_destroy(output->output);
     free(output->name);
     free(output);
@@ -209,10 +259,12 @@ static void destroy_observer(struct observer *observer) {
   wl_list_for_each_safe(output, temporary, &observer->outputs, link) {
     wl_list_remove(&output->link);
     if (output->dpms) org_kde_kwin_dpms_release(output->dpms);
+    if (output->logical) zxdg_output_v1_destroy(output->logical);
     if (output->output) wl_output_destroy(output->output);
     free(output->name);
     free(output);
   }
+  if (observer->logical_manager) zxdg_output_manager_v1_destroy(observer->logical_manager);
   if (observer->manager) wl_proxy_destroy((struct wl_proxy *) observer->manager);
   if (observer->registry) wl_registry_destroy(observer->registry);
   if (observer->display) wl_display_disconnect(observer->display);

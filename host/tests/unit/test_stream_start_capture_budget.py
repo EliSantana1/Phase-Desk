@@ -27,12 +27,12 @@ def main():
     create = driver.index('      auto result = create_virtual_display_once(')
     start = driver.rindex('    for (int attempt = 1;', 0, create)
     end = driver.index('\n      // The launch path', start)
-    owned_retry_open = driver[start:end].replace('BOOST_LOG(warning)', 'std::clog')
+    owned_retry_open = driver[start:end].replace('BOOST_LOG(warning)', 'std::clog').replace('BOOST_LOG(info)', 'std::clog')
     start = driver.index('      if (!result) {', create)
     end = driver.index('        if (!allow_driver_recovery)', start)
     owned_retry = driver[start:end] + '      }\n'
     owned_retry = owned_retry.replace('std::this_thread::sleep_for(', 'sleep_for(')
-    owned_retry = owned_retry.replace('BOOST_LOG(warning)', 'std::clog')
+    owned_retry = owned_retry.replace('BOOST_LOG(warning)', 'std::clog').replace('BOOST_LOG(info)', 'std::clog')
     program = r'''
 #include <algorithm>
 #include <atomic>
